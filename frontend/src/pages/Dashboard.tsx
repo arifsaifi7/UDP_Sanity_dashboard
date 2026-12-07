@@ -7,6 +7,7 @@ import LoadNotice from '../components/LoadNotice';
 import type { Scenario } from '../lib/types';
 import { kpiBoard, looseKpi } from '../lib/kpiBoard';
 import Widget from '../components/Widget';
+import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -410,32 +411,44 @@ export default function Dashboard() {
         <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-400 mb-2">
           <Filter size={12} /> Categories
         </div>
-        <div className="flex flex-col gap-1.5">
-          {sidebarCategories.map((c) => (
-            <button
-              key={c}
-              onClick={() => {
-                setLookupOpen(false);
-                setCategory(c);
-                setSearchParams(
-                  (prev) => {
-                    const next = new URLSearchParams(prev);
-                    next.delete('category');
-                    return next;
-                  },
-                  { replace: true }
-                );
-              }}
-              className={`w-full px-3 py-2 text-xs rounded-lg border text-left transition ${
-                category === c
-                  ? 'bg-brand-primary text-white border-brand-primary shadow-sm'
-                  : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
-              }`}
-              style={category === c ? { background: 'var(--brand-primary)', borderColor: 'var(--brand-primary)' } : undefined}
-            >
-              <span className="truncate">{c}</span>
-            </button>
-          ))}
+        <div className="flex flex-col gap-1">
+          {sidebarCategories.map((c) => {
+            const members = scenarios.filter((item) => (item.category || 'General') === c);
+            const counts = tallyBands(members);
+            const band = worstBand(counts);
+            const selected = category === c;
+            return (
+              <button
+                key={c}
+                onClick={() => {
+                  setLookupOpen(false);
+                  setCategory(c);
+                  setSearchParams(
+                    (prev) => {
+                      const next = new URLSearchParams(prev);
+                      next.delete('category');
+                      return next;
+                    },
+                    { replace: true }
+                  );
+                }}
+                title={`${counts.critical} critical, ${counts.warning} warning, ${counts.healthy} healthy, ${counts.ungraded} not graded`}
+                className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${
+                  selected
+                    ? 'border-transparent text-white shadow-sm'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                }`}
+                style={selected ? { background: 'var(--brand-primary)', borderColor: 'var(--brand-primary)' } : undefined}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: bandColor(band), boxShadow: selected ? '0 0 0 2px rgba(255,255,255,0.85)' : undefined }}
+                />
+                <span className="min-w-0 flex-1 truncate">{c}</span>
+                <span className={`shrink-0 text-[11px] ${selected ? 'text-white/80' : 'text-slate-400'}`}>{members.length}</span>
+              </button>
+            );
+          })}
         </div>
         <div className="mt-auto pt-4">
           <button
@@ -731,6 +744,7 @@ export default function Dashboard() {
           </div>
         ) : (
           <div className="space-y-4">
+            <CategoryVisibility category={category} scenarios={filtered} />
             <StatusLobMatrix scenarios={filtered} nonce={nonce} connectionId={active?.id} />
             {(() => {
               const free = filtered.filter((s) => !matrixIds.has(s.id));
