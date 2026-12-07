@@ -223,6 +223,16 @@ function pumpCharts() {
     if (current) current.started = started;
     runQuery(task.conn, task.scenario.query, {}, { maxRows: 200, callTimeout: 0 })
       .then(async (rows) => {
+        const early = {
+          ok: true,
+          partial: true,
+          scenarioId: task.scenario.id,
+          connectionName: task.conn.name,
+          rows,
+          graphRows: [],
+          fetchedAt: new Date().toISOString(),
+        };
+        resultCache.set(task.key, { at: Date.now(), payload: early });
         let graphRows = [];
         let graphError;
         const graphSql = String(task.scenario.graph_query || '').trim();

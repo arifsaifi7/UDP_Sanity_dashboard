@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { History, Mail, RefreshCcw, RotateCcw } from 'lucide-react';
+import { History, Mail, RefreshCcw } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 
@@ -18,18 +18,35 @@ interface AlertRow {
   value: string;
 }
 
-function when(value: string) {
+function clock(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value || '';
-  return date.toLocaleString('en-GB', {
+  return date.toLocaleTimeString('en-GB', {
     timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hour12: false,
   });
+}
+
+function openFor(value: string) {
+  const then = new Date(value).getTime();
+  if (!Number.isFinite(then)) return '—';
+  const minutes = Math.max(0, Math.floor((Date.now() - then) / 60000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} hr`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'}`;
+}
+
+function toneOf(row: AlertRow) {
+  const level = String(row.level || '').toLowerCase();
+  if (row.status === 'failed') return { label: 'Failed', border: 'border-rose-300', badge: 'bg-rose-50 text-rose-700', dot: '#e11d48' };
+  if (level === 'critical') return { label: 'Major', border: 'border-orange-300', badge: 'bg-orange-50 text-orange-800', dot: '#ea580c' };
+  if (level === 'warning') return { label: 'Warning', border: 'border-amber-300', badge: 'bg-amber-50 text-amber-800', dot: '#d97706' };
+  return { label: 'OK', border: 'border-emerald-300', badge: 'bg-emerald-50 text-emerald-700', dot: '#059669' };
 }
 
 export default function AlertHistory() {
@@ -124,78 +141,50 @@ export default function AlertHistory() {
             No alerts yet. A warning or critical alert is added when email or Teams is posted.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>When</th>
-                  <th>Scenario</th>
-                  <th>Level</th>
-                  <th>Via</th>
-                  <th>Status</th>
-                  <th>Value</th>
-                  <th>Subject</th>
-                  <th>Sent to</th>
-                  <th className="text-right pr-3">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr key={row.id}>
-                    <td className="whitespace-nowrap text-xs">{when(row.created_at)}</td>
-                    <td>
-                      <div className="font-semibold text-slate-800">{row.scenario_name || 'Alert'}</div>
-                      <div className="text-xs text-slate-500">{row.category}</div>
-                    </td>
-                    <td className="capitalize">{row.level || '—'}</td>
-                    <td className="capitalize">{row.channel === 'webhook' ? 'Teams' : row.channel || '—'}</td>
-                    <td>
-                      <span
-                        className={
-                          row.status === 'sent'
-                            ? 'text-emerald-700'
-                            : row.status === 'queued' || row.status === 'sending'
-                              ? 'text-amber-700'
-                              : 'text-red-700'
-                        }
-                      >
-                        {row.status === 'sent'
-                          ? 'Sent'
-                          : row.status === 'queued'
-                            ? 'Queued'
-                            : row.status === 'sending'
-                              ? 'Sending'
-                              : 'Failed'}
-                      </span>
-                      {row.detail ? <div className="text-xs text-slate-500 max-w-[220px]">{row.detail}</div> : null}
-                    </td>
-                    <td>{row.value || '—'}</td>
-                    <td className="max-w-[240px]">
-                      <div className="truncate" title={row.subject}>{row.subject || '—'}</div>
-                    </td>
-                    <td className="text-xs max-w-[180px] truncate" title={row.recipients}>{row.recipients || '—'}</td>
-                    <td className="text-right">
-                      <div className="inline-flex flex-col items-end gap-1">
-                        <button
-                          className="btn-secondary"
-                          disabled={sending === `retry:${row.id}`}
-                          onClick={() => retryAlert(row)}
-                        >
-                          <RotateCcw size={12} /> {sending === `retry:${row.id}` ? 'Queuing…' : 'Retry Alert'}
-                        </button>
-                        <button
-                          className="btn-secondary"
-                          disabled={sending === `email:${row.id}`}
-                          onClick={() => sendEmail(row)}
-                        >
-                          <Mail size={12} /> {sending === `email:${row.id}` ? 'Sending…' : 'Send email'}
-                        </button>
+          <div className="grid gap-3 p-3 sm:grid-cols-2 xl:grid-cols-3">
+            {rows.map((row) => {
+              const tone = toneOf(row);
+              const teamsBusy = sending === `retry:${row.id}`;
+              const emailBusy = sending === `email:${row.id}`;
+              return (
+                <div key={row.id} className={`rounded-xl border-2 bg-white p-3 shadow-sm ${tone.border}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-bold text-slate-900" title={row.scenario_name}>
+                        {row.scenario_name || 'Alert'}
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      <div className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Impact</div>
+                      <div className="text-xl font-semibold leading-none text-slate-900">{row.value || '0'}</div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Status</div>
+                      <div className={`mt-1 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold ${tone.badge}`}>
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ background: tone.dot }} />
+                        {tone.label}
+                      </div>
+                      <div className="mt-2 text-[11px] text-slate-500">Open {openFor(row.created_at)}</div>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-60"
+                      disabled={teamsBusy}
+                      onClick={() => retryAlert(row)}
+                    >
+                      {teamsBusy ? 'Sending…' : 'Send Teams'}
+                    </button>
+                    <div className="text-[11px] tabular-nums text-slate-400">{clock(row.created_at)}</div>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span className="truncate" title={row.detail || row.subject}>{row.detail || row.category || row.subject || ''}</span>
+                    <button type="button" className="shrink-0 font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-60" disabled={emailBusy} onClick={() => sendEmail(row)}>
+                      <Mail size={12} className="mr-1 inline" /> {emailBusy ? 'Sending…' : 'Email'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

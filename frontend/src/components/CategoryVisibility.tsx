@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import toast from 'react-hot-toast';
+import api from '../lib/api';
+import { scheduleQuery } from '../lib/queryQueue';
 import type { Scenario } from '../lib/types';
 import { evaluateScenarioThresholdLevel, type ThresholdLevel } from '../lib/thresholdEvaluation';
 import RecordsWindow from './RecordsWindow';
@@ -149,8 +151,8 @@ function splitOf(scenario: Scenario): Split {
   return { mode: 'rows', ...counts, value: null };
 }
 
-function captionOf(scenario: Scenario, split: Split) {
-  if (split.mode === 'empty') return 'Waiting for the latest result';
+function captionOf(scenario: Scenario, split: Split, note = '') {
+  if (split.mode === 'empty') return note || 'Waiting for the latest result';
   if (split.mode === 'value') {
     const shown = split.value == null ? '—' : formatCount(split.value);
     return `${shown}${scenario.unit ? ` ${scenario.unit}` : ''}`;
@@ -283,11 +285,36 @@ export default function CategoryVisibility({
 }) {
   const [query, setQuery] = useState('');
   const [records, setRecords] = useState<{ scenario: Scenario; slice: string } | null>(null);
-  const counts = useMemo(() => tallyBands(scenarios), [scenarios]);
+  const [live, setLive] = useState<Record<string, { rows: Array<Record<string, unknown>>; graphRows: Array<Record<string, unknown>>; error: string; fetchedAt?: string }>>({});
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const scenarioKey = scenarios.map((scenario) => scenario.id).join('\n');
+  const painted = useMemo(
+    () =>
+      scenarios.map((scenario) => {
+        const extra = live[scenario.id];
+        if (!extra) return scenario;
+        const previous = scenario.snapshot;
+        const rows = extra.rows.length ? extra.rows : previous?.rows || [];
+        const graphRows = extra.graphRows.length ? extra.graphRows : previous?.graphRows || [];
+        return {
+          ...scenario,
+          snapshot: {
+            rows,
+            graphRows,
+            kpiLeft: previous?.kpiLeft,
+            kpiRight: previous?.kpiRight,
+            fetchedAt: extra.fetchedAt || previous?.fetchedAt,
+            connectionName: previous?.connectionName,
+          },
+        };
+      }),
+    [scenarios, live]
+  );
+  const counts = useMemo(() => tallyBands(painted), [painted]);
   const highest = worstBand(counts);
   const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const visible = scenarios.filter((scenario) => {
+    const visible = painted.filter((scenario) => {
       if (!needle) return true;
       const hay = `${scenario.name || ''} ${scenario.description || ''} ${scenario.status_row || ''} ${scenario.lob || ''}`.toLowerCase();
       return hay.includes(needle);
@@ -306,9 +333,96 @@ export default function CategoryVisibility({
       .sort((a, b) => RANK[gradeScenario(a)] - RANK[gradeScenario(b)] || (a.name || '').localeCompare(b.name || ''));
     if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', items: rest });
     return grouped;
-  }, [scenarios, query]);
+  }, [painted, query]);
   const checks = sections.flatMap((section) => section.items);
   const mix = (['critical', 'warning', 'healthy', 'ungraded'] as HealthBand[]).filter((band) => counts[band] > 0);
+
+  useEffect(() => {
+    let stop = false;
+    let running = false;
+    const list = scenarios.filter((scenario) => scenario.id);
+    const apply = (id: string, body: { ok?: boolean; partial?: boolean; pending?: boolean; stale?: boolean; error?: string; rows?: Array<Record<string, unknown>>; graphRows?: Array<Record<string, unknown>>; fetchedAt?: string }) => {
+      if (stop || !body) return 'wait' as const;
+      if (body.ok === false) {
+        setLive((current) => ({
+          ...current,
+          [id]: { rows: body.rows || [], graphRows: body.graphRows || [], error: body.error || 'Query failed', fetchedAt: body.fetchedAt },
+        }));
+        return 'done' as const;
+      }
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      const graphRows = Array.isArray(body.graphRows) ? body.graphRows : [];
+      if (rows.length || graphRows.length || body.fetchedAt) {
+        setLive((current) => ({
+          ...current,
+          [id]: { rows, graphRows, error: '', fetchedAt: body.fetchedAt },
+        }));
+      }
+      if (body.fetchedAt && !body.pending && !body.stale && !body.partial) return 'done' as const;
+      return 'wait' as const;
+    };
+    const tick = async () => {
+      if (running || stop || !list.length) return;
+      running = true;
+      const waiting = new Set(list.map((scenario) => scenario.id));
+      setPendingIds(list.map((scenario) => scenario.id));
+      try {
+        await Promise.all(
+          list.map((scenario) =>
+            scheduleQuery(async () => {
+              if (stop) return;
+              const params = new URLSearchParams();
+              if (connectionId) params.set('conn', connectionId);
+              try {
+                const first = await api.post(`/scenarios/${scenario.id}/run${params.toString() ? `?${params}` : ''}`, undefined, { timeout: 20000 });
+                if (apply(scenario.id, first.data) === 'done') waiting.delete(scenario.id);
+              } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : 'Query failed';
+                apply(scenario.id, { ok: false, error: message });
+                waiting.delete(scenario.id);
+              }
+            })
+          )
+        );
+        const watch = new URLSearchParams();
+        if (connectionId) watch.set('conn', connectionId);
+        watch.set('watch', '1');
+        for (let attempt = 0; attempt < 40 && waiting.size && !stop; attempt += 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+          if (stop) return;
+          await Promise.all(
+            Array.from(waiting).map((id) =>
+              scheduleQuery(async () => {
+                if (stop || !waiting.has(id)) return;
+                const next = await api.post(`/scenarios/${id}/run?${watch}`, undefined, { timeout: 8000 });
+                if (apply(id, next.data) === 'done') waiting.delete(id);
+              })
+            )
+          );
+        }
+      } catch (error: unknown) {
+        if (stop) return;
+        const message = error instanceof Error ? error.message : 'Query failed';
+        setLive((current) => {
+          const next = { ...current };
+          list.forEach((scenario) => {
+            if (next[scenario.id]?.rows?.length) return;
+            next[scenario.id] = { rows: [], graphRows: [], error: message };
+          });
+          return next;
+        });
+      } finally {
+        running = false;
+        if (!stop) setPendingIds([]);
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 60000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [scenarioKey, connectionId]);
 
   const openRecords = (scenario: Scenario, slice = '') => {
     if (!String(scenario.detail_query || '').trim()) {
@@ -388,6 +502,7 @@ export default function CategoryVisibility({
                   const split = splitOf(scenario);
                   const slices = graphSlices(scenario);
                   const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
+                  const note = live[scenario.id]?.error || (pendingIds.includes(scenario.id) ? 'Fetching the latest result' : '');
                   return (
                     <div
                       key={scenario.id}
@@ -402,7 +517,7 @@ export default function CategoryVisibility({
                       </span>
                       {slices ? <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} /> : <DistributionBar split={split} />}
                       <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
-                        {captionOf(scenario, split)}
+                        {captionOf(scenario, split, note)}
                       </button>
                     </div>
                   );

@@ -754,23 +754,22 @@ function pipRecordQuery(action, lob) {
 
 function pipRemarksQuery(action, lob) {
   return (
-    'select REMARKS, SUM(Count) Count from (' +
-    'select TRUNC(START_DATE) AS "DATE", REMARKS, COUNT(*) Count ' +
+    'select REMARKS, COUNT(*) AS COUNT ' +
     'from UDP_ATOM_MILST_TRANS@telsky ' +
     `where ACTION_NAME='${action}' and LOB_NAME='${lob}' ` +
-    'GROUP BY TRUNC(START_DATE), LOB_NAME, ACTION_NAME, REMARKS' +
-    ') group by REMARKS order by REMARKS desc'
+    'GROUP BY REMARKS ' +
+    'order by REMARKS desc'
   );
 }
 
 function pipCountQuery(action, lob) {
-  return `select COUNT(*) AS COUNT from UDP_ATOM_MILST_TRANS@telsky where ACTION_NAME='${action}' and LOB_NAME='${lob}'`;
+  return `select COUNT(*) AS VALUE from UDP_ATOM_MILST_TRANS@telsky where ACTION_NAME='${action}' and LOB_NAME='${lob}'`;
 }
 
 // PIP checks: the records list is every milestone row, the records count is that total,
 // and the health bar is one segment per REMARKS. Applied once so later edits in Settings stick.
 function ensurePipQueries() {
-  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('pip_record_remarks_v1');
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('pip_record_remarks_v2');
   if (done) return;
   const rows = db.prepare('SELECT id, name FROM scenarios').all();
   const update = db.prepare(
@@ -786,14 +785,14 @@ function ensurePipQueries() {
       pipRemarksQuery(spec.action, spec.lob),
       'REMARKS',
       'COUNT',
-      'COUNT',
+      'VALUE',
       'kpi',
       row.id
     );
     changed += 1;
   });
   if (!changed) return;
-  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('pip_record_remarks_v1', '1');
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('pip_record_remarks_v2', '1');
 }
 
 function ensureSanityTab() {
