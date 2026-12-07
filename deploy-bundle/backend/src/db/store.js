@@ -730,10 +730,77 @@ function ensureSanityTabOrder() {
   db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('sanity_tab_order_v1', '1');
 }
 
+function pipSpec(name) {
+  const key = String(name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!key.includes('pip')) return null;
+  const lob = key.includes('telemedia') ? 'Telemedia' : key.includes('mobility') ? 'Mobility' : '';
+  if (!lob) return null;
+  let action = '';
+  if (key.includes('unbarring')) action = 'UNBARRING';
+  else if (key.includes('resumption')) action = 'RESUMPTION';
+  else if (key.includes('barring')) action = 'BARRING';
+  if (!action) return null;
+  return { action, lob };
+}
+
+function pipRecordQuery(action, lob) {
+  return (
+    'select DUNNING_PROFILE_ID, ORDER_NUMBER, ACTION_NAME, START_DATE, END_DATE, MILESTONE, ATOM_ORD, ATOMSTATUS, ATOM_LASTUPDATE, ATOM_TSKSTATUS, ATOM_TASK, REMARKS ' +
+    'from UDP_ATOM_MILST_TRANS@telsky ' +
+    `where ACTION_NAME='${action}' and LOB_NAME='${lob}' ` +
+    'order by LOB_NAME, REMARKS desc'
+  );
+}
+
+function pipRemarksQuery(action, lob) {
+  return (
+    'select REMARKS, SUM(Count) Count from (' +
+    'select TRUNC(START_DATE) AS "DATE", REMARKS, COUNT(*) Count ' +
+    'from UDP_ATOM_MILST_TRANS@telsky ' +
+    `where ACTION_NAME='${action}' and LOB_NAME='${lob}' ` +
+    'GROUP BY TRUNC(START_DATE), LOB_NAME, ACTION_NAME, REMARKS' +
+    ') group by REMARKS order by REMARKS desc'
+  );
+}
+
+function pipCountQuery(action, lob) {
+  return `select COUNT(*) AS COUNT from UDP_ATOM_MILST_TRANS@telsky where ACTION_NAME='${action}' and LOB_NAME='${lob}'`;
+}
+
+// PIP checks: the records list is every milestone row, the records count is that total,
+// and the health bar is one segment per REMARKS. Applied once so later edits in Settings stick.
+function ensurePipQueries() {
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('pip_record_remarks_v1');
+  if (done) return;
+  const rows = db.prepare('SELECT id, name FROM scenarios').all();
+  const update = db.prepare(
+    'UPDATE scenarios SET query = ?, detail_query = ?, graph_query = ?, graph_label_field = ?, graph_value_field = ?, value_field = ?, chart_type = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+  );
+  let changed = 0;
+  rows.forEach((row) => {
+    const spec = pipSpec(row.name);
+    if (!spec) return;
+    update.run(
+      pipCountQuery(spec.action, spec.lob),
+      pipRecordQuery(spec.action, spec.lob),
+      pipRemarksQuery(spec.action, spec.lob),
+      'REMARKS',
+      'COUNT',
+      'COUNT',
+      'kpi',
+      row.id
+    );
+    changed += 1;
+  });
+  if (!changed) return;
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('pip_record_remarks_v1', '1');
+}
+
 function ensureSanityTab() {
   ensureSanityScenarios();
   ensureSanityQueryLink();
   ensureSanityTabOrder();
+  ensurePipQueries();
 }
 
 function pruneRunHistory() {

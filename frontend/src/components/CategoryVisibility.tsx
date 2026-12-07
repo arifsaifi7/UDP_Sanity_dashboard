@@ -185,13 +185,18 @@ function graphSlices(scenario: Scenario): SlicePart[] | null {
     keys.find((key) => key !== labelKey && typeof rows[0][key] === 'number') ||
     '';
   if (!valueKey) return null;
-  const parts = rows
-    .map((row, index) => ({
-      label: String(row[labelKey] ?? '').trim() || 'Value',
-      value: Number(row[valueKey]),
-      color: SLICE_COLORS[index % SLICE_COLORS.length],
-    }))
-    .filter((part) => part.label && Number.isFinite(part.value) && !/^total$/i.test(part.label));
+  const merged = new Map<string, number>();
+  rows.forEach((row) => {
+    const label = String(row[labelKey] ?? '').trim();
+    const value = Number(row[valueKey]);
+    if (!label || !Number.isFinite(value) || /^total$/i.test(label)) return;
+    merged.set(label, (merged.get(label) || 0) + value);
+  });
+  const parts = Array.from(merged.entries()).map(([label, value], index) => ({
+    label,
+    value,
+    color: SLICE_COLORS[index % SLICE_COLORS.length],
+  }));
   return parts.length ? parts : null;
 }
 
