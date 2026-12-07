@@ -30,8 +30,13 @@ export default {
           '0%': { opacity: '0', transform: 'translateY(6px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' },
         },
+        countBlink: {
+          '0%, 100%': { opacity: '1' },
+          '50%': { opacity: '0.1' },
+        },
       },
       animation: {
+        countBlink: 'countBlink 0.9s ease-in-out infinite',
         pulseGlow: 'pulseGlow 2.4s ease-in-out infinite',
         floatUp: 'floatUp 0.4s ease-out both',
       },

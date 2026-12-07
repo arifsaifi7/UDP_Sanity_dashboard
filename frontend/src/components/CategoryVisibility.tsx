@@ -6,6 +6,7 @@ import { scheduleQuery } from '../lib/queryQueue';
 import type { Scenario } from '../lib/types';
 import { evaluateScenarioThresholdLevel, type ThresholdLevel } from '../lib/thresholdEvaluation';
 import RecordsWindow from './RecordsWindow';
+import { StatusLegend, StatusSegmentBar, statusSegments, useInitiatedBlink } from './StatusSegmentBar';
 
 export type HealthBand = 'healthy' | 'warning' | 'critical' | 'ungraded';
 
@@ -34,6 +35,17 @@ const RANK: Record<HealthBand, number> = { critical: 0, warning: 1, healthy: 2, 
 const SLICE_COLORS = ['#1d4ed8', '#7c3aed', '#0284c7', '#4f46e5', '#0369a1', '#9333ea', '#1e3a8a', '#6366f1', '#0c4a6e', '#475569'];
 
 const CHECK_GROUPS: Array<{ title: string; names: string[] }> = [
+  {
+    title: '',
+    names: [
+      'UNBARRING - BLACK',
+      'RESUMPTION - BLACK',
+      'UNBARRING - MOBILITY',
+      'RESUMPTION - MOBILITY',
+      'UNBARRING - TELEMEDIA',
+      'RESUMPTION - TELEMEDIA',
+    ],
+  },
   {
     title: 'After order creation Order control Mobility',
     names: ['Mobility PIP (BARRING)', 'Mobility PIP (UNBARRING)', 'Mobility PIP (RESUMPTION)'],
@@ -311,6 +323,7 @@ export default function CategoryVisibility({
     [scenarios, live]
   );
   const counts = useMemo(() => tallyBands(painted), [painted]);
+  const blinking = useInitiatedBlink(painted);
   const highest = worstBand(counts);
   const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -482,11 +495,12 @@ export default function CategoryVisibility({
             />
           </div>
         </div>
+        {checks.some((item) => statusSegments(item)) ? <StatusLegend /> : null}
         <div className="hidden grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
           <div>Check</div>
           <div>Severity</div>
           <div>Health distribution</div>
-          <div className="text-right">Records</div>
+          <div className="text-right">{checks.some((item) => statusSegments(item)) ? 'Total' : 'Records'}</div>
         </div>
         {checks.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-slate-500">No checks match this filter.</div>
@@ -501,6 +515,7 @@ export default function CategoryVisibility({
                   const band = gradeScenario(scenario);
                   const split = splitOf(scenario);
                   const slices = graphSlices(scenario);
+                  const segments = statusSegments(scenario);
                   const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
                   const note = live[scenario.id]?.error || (pendingIds.includes(scenario.id) ? 'Fetching the latest result' : '');
                   return (
@@ -515,9 +530,15 @@ export default function CategoryVisibility({
                       <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>
                         {BAND_LABEL[band]}
                       </span>
-                      {slices ? <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} /> : <DistributionBar split={split} />}
+                      {segments ? (
+                        <StatusSegmentBar data={segments} blink={blinking.has(scenario.id)} onOpen={(label) => openRecords(scenario, label)} />
+                      ) : slices ? (
+                        <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} />
+                      ) : (
+                        <DistributionBar split={split} />
+                      )}
                       <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
-                        {captionOf(scenario, split, note)}
+                        {segments ? formatCount(segments.total) : captionOf(scenario, split, note)}
                       </button>
                     </div>
                   );

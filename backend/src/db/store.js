@@ -754,22 +754,23 @@ function pipRecordQuery(action, lob) {
 
 function pipRemarksQuery(action, lob) {
   return (
-    'select REMARKS, COUNT(*) AS COUNT ' +
+    'select REMARKS, SUM(Count) Count from (' +
+    'select TRUNC(START_DATE) AS "DATE", REMARKS, COUNT(*) Count ' +
     'from UDP_ATOM_MILST_TRANS@telsky ' +
     `where ACTION_NAME='${action}' and LOB_NAME='${lob}' ` +
-    'GROUP BY REMARKS ' +
-    'order by REMARKS desc'
+    'GROUP BY TRUNC(START_DATE), LOB_NAME, ACTION_NAME, REMARKS' +
+    ') group by REMARKS order by REMARKS desc'
   );
 }
 
 function pipCountQuery(action, lob) {
-  return `select COUNT(*) AS VALUE from UDP_ATOM_MILST_TRANS@telsky where ACTION_NAME='${action}' and LOB_NAME='${lob}'`;
+  return `select COUNT(*) AS COUNT from UDP_ATOM_MILST_TRANS@telsky where ACTION_NAME='${action}' and LOB_NAME='${lob}'`;
 }
 
 // PIP checks: the records list is every milestone row, the records count is that total,
 // and the health bar is one segment per REMARKS. Applied once so later edits in Settings stick.
 function ensurePipQueries() {
-  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('pip_record_remarks_v2');
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('pip_record_remarks_v1');
   if (done) return;
   const rows = db.prepare('SELECT id, name FROM scenarios').all();
   const update = db.prepare(
@@ -785,20 +786,141 @@ function ensurePipQueries() {
       pipRemarksQuery(spec.action, spec.lob),
       'REMARKS',
       'COUNT',
-      'VALUE',
+      'COUNT',
       'kpi',
       row.id
     );
     changed += 1;
   });
   if (!changed) return;
-  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('pip_record_remarks_v2', '1');
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('pip_record_remarks_v1', '1');
+}
+
+// ─── Sanity checks, one per LOB and action ────────────────────────────────
+// UNBARRING / RESUMPTION x BLACK / MOBILITY / TELEMEDIA = 6 checks. Each query returns ONE row
+// with the four status counts from the reporting DB. COUNT(CASE ...) gives 0 (never NULL) when a
+// status has no orders, and an aggregate without GROUP BY still returns a row when nothing matches.
+// The dashboard draws the row as one segmented bar and adds the four counts up for the total.
+const SANITY_ACTIONS = ['UNBARRING', 'RESUMPTION'];
+
+function sanityStatusQuery(lobId, lobLabel, action) {
+  return `SELECT
+    '${lobLabel}' AS LOB,
+    '${action}' AS ACTION_NAME,
+    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'COMPLETED' THEN 1 END) AS COMPLETED,
+    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'SOFT SUCCESS' THEN 1 END) AS SOFT_SUCCESS,
+    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'FAILED' THEN 1 END) AS FAILED,
+    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'INITIATED' THEN 1 END) AS INITIATED
+FROM UDP_USER.order_details@udprpt a
+JOIN UDP_USER.DUNNING_profile_details@udprpt b
+    ON a.DUNNING_PROFILE_ID = b.DUNNING_PROFILE_ID
+WHERE a.START_DATE BETWEEN TRUNC(SYSDATE) AND SYSDATE
+  AND a.ACTION_NAME = '${action}'
+  AND b.LOB_ID = ${Number(lobId)}`;
+}
+
+// Opened from the bar: the same orders grouped by status, for this LOB and action only.
+function sanityStatusDetailQuery(lobId, lobLabel, action) {
+  return `SELECT
+    '${lobLabel}' AS LOB,
+    a.ACTION_NAME,
+    a.STATUS,
+    COUNT(*) AS TOTAL_COUNT
+FROM UDP_USER.order_details@udprpt a
+JOIN UDP_USER.DUNNING_profile_details@udprpt b
+    ON a.DUNNING_PROFILE_ID = b.DUNNING_PROFILE_ID
+WHERE a.START_DATE BETWEEN TRUNC(SYSDATE) AND SYSDATE
+  AND a.ACTION_NAME = '${action}'
+  AND b.LOB_ID = ${Number(lobId)}
+GROUP BY
+    a.ACTION_NAME,
+    a.STATUS
+ORDER BY a.STATUS`;
+}
+
+// Severity: Healthy until a Failed order exists, then Critical.
+function sanityStatusTableConfig() {
+  return {
+    theme: 'striped',
+    density: 'compact',
+    fitToWindow: true,
+    columnThresholds: [
+      {
+        columns: ['FAILED'],
+        label: 'Failed orders',
+        direction: 'above',
+        critical: 1,
+        criticalOperator: '>=',
+      },
+    ],
+  };
+}
+
+function ensureSanityStatusChecks() {
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('sanity_status_checks_v3');
+  if (done) return;
+
+  // The first three checks (one per LOB, both actions together) are replaced by the six below.
+  // Remove one only if nobody edited it; otherwise just hide it.
+  SANITY_LOBS.forEach((entry) => {
+    const row = db
+      .prepare('SELECT id, query FROM scenarios WHERE name = ?')
+      .get(`Sanity Unbarring/Resumption - ${entry.label}`);
+    if (!row) return;
+    const original = sanityLobQuery(entry.lobId);
+    const text = String(row.query || '');
+    if (text === original || text === original.replace(/@udprpt/g, '')) {
+      db.prepare('DELETE FROM scenarios WHERE id = ?').run(row.id);
+    } else {
+      db.prepare('UPDATE scenarios SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(row.id);
+    }
+  });
+
+  const maxPos = db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM scenarios').get().p || 0;
+  const cols = [
+    'id', 'name', 'category', 'status_row', 'lob', 'description', 'query', 'detail_query',
+    'chart_type', 'refresh_seconds', 'alert_popup_enabled', 'alert_on_warning', 'alert_on_critical',
+    'color', 'enabled', 'position', 'width', 'table_config',
+  ];
+  const insert = db.prepare(
+    `INSERT INTO scenarios (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`
+  );
+  let slot = 0;
+  SANITY_LOBS.forEach((entry) => {
+    SANITY_ACTIONS.forEach((action) => {
+      slot += 1;
+      const name = `${action} - ${entry.label}`;
+      if (db.prepare('SELECT id FROM scenarios WHERE name = ? AND category = ?').get(name, SANITY_CATEGORY)) return;
+      insert.run([
+        uid(),
+        name,
+        SANITY_CATEGORY,
+        action.charAt(0) + action.slice(1).toLowerCase(),
+        entry.lob,
+        `${entry.label}: today's ${action} orders by status`,
+        sanityStatusQuery(entry.lobId, entry.label, action),
+        sanityStatusDetailQuery(entry.lobId, entry.label, action),
+        'table',
+        60,
+        1,
+        1,
+        1,
+        '#10B981',
+        1,
+        maxPos + slot,
+        12,
+        JSON.stringify(sanityStatusTableConfig()),
+      ]);
+    });
+  });
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('sanity_status_checks_v3', '1');
 }
 
 function ensureSanityTab() {
   ensureSanityScenarios();
   ensureSanityQueryLink();
   ensureSanityTabOrder();
+  ensureSanityStatusChecks();
   ensurePipQueries();
 }
 
