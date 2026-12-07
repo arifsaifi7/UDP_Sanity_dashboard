@@ -66,6 +66,13 @@ let chartActive = 0;
 const CHART_SLOTS = 16;
 const cacheFile = path.join(__dirname, '..', '..', 'data', 'scenario-cache.json');
 let cacheTimer = null;
+const detailCache = new Map();
+const detailQueue = [];
+const detailRunning = new Set();
+let detailActive = 0;
+const DETAIL_SLOTS = 2;
+const detailFile = path.join(__dirname, '..', '..', 'data', 'detail-cache.json');
+let detailTimer = null;
 
 function loadResultCache() {
   try {
@@ -105,6 +112,86 @@ function persistResultCache() {
 }
 
 loadResultCache();
+loadDetailCache();
+
+function detailKey(scenario) {
+  return `${scenario.id}\n${String(scenario.detail_query || '').trim()}`;
+}
+
+function loadDetailCache() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(detailFile, 'utf8'));
+    Object.entries(saved || {}).forEach(([key, hit]) => {
+      if (hit && hit.payload && hit.payload.ok && Array.isArray(hit.payload.rows)) detailCache.set(key, hit);
+    });
+  } catch (_) {
+    /* the first records fetch creates the file */
+  }
+}
+
+function persistDetailCache() {
+  if (detailTimer) return;
+  detailTimer = setTimeout(() => {
+    detailTimer = null;
+    const saved = {};
+    detailCache.forEach((hit, key) => {
+      if (!hit || !hit.payload || !hit.payload.ok) return;
+      saved[key] = {
+        at: hit.at,
+        payload: {
+          ...hit.payload,
+          rows: (hit.payload.rows || []).slice(0, 500),
+        },
+      };
+    });
+    try {
+      fs.mkdirSync(path.dirname(detailFile), { recursive: true });
+      fs.writeFile(detailFile, JSON.stringify(saved), () => {});
+    } catch (err) {
+      console.error('[scenario] record cache save failed', err.message || err);
+    }
+  }, 1000);
+}
+
+function pumpDetails() {
+  while (detailActive < DETAIL_SLOTS && detailQueue.length) {
+    const task = detailQueue.shift();
+    detailActive += 1;
+    detailRunning.add(task.key);
+    runQuery(task.conn, String(task.scenario.detail_query || ''), {}, { maxRows: 1000, callTimeout: 0 })
+      .then((rows) => {
+        detailCache.set(task.key, {
+          at: Date.now(),
+          payload: {
+            ok: true,
+            scenarioId: task.scenario.id,
+            connectionName: task.conn.name,
+            rows: rows.slice(0, 1000),
+            total: rows.length,
+            fetchedAt: new Date().toISOString(),
+          },
+        });
+        persistDetailCache();
+      })
+      .catch((err) => {
+        console.error('[scenario] record refresh failed', task.scenario.id, err.message || err);
+      })
+      .finally(() => {
+        detailActive -= 1;
+        detailRunning.delete(task.key);
+        pumpDetails();
+      });
+  }
+}
+
+function enqueueDetail(scenario, conn) {
+  const sql = String(scenario.detail_query || '').trim();
+  if (!sql || !conn) return;
+  const key = detailKey(scenario);
+  if (detailRunning.has(key) || detailQueue.some((task) => task.key === key)) return;
+  detailQueue.push({ key, scenario, conn });
+  pumpDetails();
+}
 
 function isTransientOracleError(message) {
   return /NJS-123|call timeout|Oracle is busy|Oracle query timed out|NJS-500|ORA-01013|ORA-03113|ORA-03114/i.test(message);
@@ -173,6 +260,7 @@ function pumpCharts() {
         };
         resultCache.set(task.key, { at: Date.now(), payload });
         persistResultCache();
+        enqueueDetail(task.scenario, task.conn);
         if (task.pageUrl) {
           maybeNotifyEmail(task.scenario, rows, task.pageUrl).catch((mailErr) => {
             console.error('[email]', mailErr.message || mailErr);
@@ -412,16 +500,27 @@ router.post('/:id/records', async (req, res) => {
   else conn = db.prepare('SELECT * FROM db_connections WHERE is_active = 1 LIMIT 1').get();
   if (!conn) return res.status(400).json({ error: 'No active DB connection configured' });
 
+  const key = detailKey(scenario);
+  const hit = detailCache.get(key);
+  const ttl = Math.max(15, Number(scenario.refresh_seconds) || 60) * 1000;
+  if (hit && hit.payload && hit.payload.ok && Array.isArray(hit.payload.rows)) {
+    if (Date.now() - hit.at > ttl) enqueueDetail(scenario, conn);
+    return res.json({ ...hit.payload, cached: true, stale: Date.now() - hit.at > ttl });
+  }
+
   try {
     const rows = await runQuery(conn, sql, {}, { maxRows: 1000 });
-    res.json({
+    const payload = {
       ok: true,
       scenarioId: scenario.id,
       connectionName: conn.name,
       rows: rows.slice(0, 1000),
       total: rows.length,
       fetchedAt: new Date().toISOString(),
-    });
+    };
+    detailCache.set(key, { at: Date.now(), payload });
+    persistDetailCache();
+    res.json(payload);
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || String(err) });
   }

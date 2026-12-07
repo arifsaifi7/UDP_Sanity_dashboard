@@ -1,0 +1,16 @@
+---
+description: Keep this PC and GitHub main in sync before and after every change
+alwaysApply: true
+---
+
+# GitHub sync
+
+Before the first edit on a task, on branch `github-main` (this is the branch that tracks `origin/main`):
+
+```powershell
+git pull --ff-only origin main
+```
+
+After the change is saved, commit the source and push it to `origin/main`. Do not push `main` if that local branch still contains the unpublished ffmpeg commit.
+
+Leave these out of GitHub: database files, the Teams relay key, deploy archives, ffmpeg binaries, and the Solace password. The password belongs in `SOLACE_PASSWORD` on the server, not in a commit.

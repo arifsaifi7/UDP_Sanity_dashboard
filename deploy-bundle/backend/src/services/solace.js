@@ -774,6 +774,7 @@ function startRefresh() {
     .finally(() => {
       inflight = null;
     });
+  inflight.catch(() => {});
   return inflight;
 }
 

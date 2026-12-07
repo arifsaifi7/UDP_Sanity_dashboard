@@ -22,28 +22,7 @@ function plainTable(rows) {
   return lines.join('\n');
 }
 
-function cardBody(title, text, rows, level) {
-  const blocks = [
-    {
-      type: 'TextBlock',
-      text: title || 'UDP Sanity alert',
-      weight: 'Bolder',
-      size: 'Medium',
-      wrap: true,
-      color: level === 'critical' ? 'Attention' : 'Warning',
-    },
-  ];
-  if (text) blocks.push({ type: 'TextBlock', text, wrap: true });
-  const table = plainTable(rows);
-  if (table) {
-    blocks.push({
-      type: 'TextBlock',
-      text: table,
-      wrap: true,
-      fontType: 'Monospace',
-      size: 'Small',
-    });
-  }
+function messageCard(title, color, blocks) {
   return {
     type: 'message',
     attachments: [
@@ -54,11 +33,48 @@ function cardBody(title, text, rows, level) {
           $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
           type: 'AdaptiveCard',
           version: '1.4',
-          body: blocks,
+          msteams: { width: 'Full' },
+          body: [
+            {
+              type: 'TextBlock',
+              text: title,
+              weight: 'Bolder',
+              size: 'Medium',
+              wrap: true,
+              color,
+            },
+            ...blocks,
+          ],
         },
       },
     ],
   };
+}
+
+function cardBody(title, text, rows, level) {
+  const color = level === 'critical' ? 'Attention' : level === 'ok' ? 'Good' : 'Warning';
+  const head = level === 'ok' ? 'RESOLVED' : String(level || 'warning').toUpperCase();
+  const facts = [];
+  if (text) facts.push({ title: 'Detail', value: String(text).slice(0, 300) });
+  const table = plainTable(rows);
+  if (table) facts.push({ title: 'Rows', value: table.slice(0, 300) });
+  return messageCard(`UDP Sanity alert · ${title || 'Alert'}`, color, [
+    {
+      type: 'Container',
+      separator: true,
+      spacing: 'Medium',
+      items: [
+        {
+          type: 'TextBlock',
+          text: `${head} · ${title || 'Alert'}`,
+          weight: 'Bolder',
+          wrap: true,
+          color,
+        },
+        facts.length ? { type: 'FactSet', facts } : { type: 'TextBlock', text: ' ', wrap: true },
+      ],
+    },
+  ]);
 }
 
 function within(ms, work) {
@@ -212,12 +228,12 @@ function proxyFromEnv() {
   );
 }
 
-function runCurl(url, body, hostname, resolveArg) {
+function runCurl(url, body, hostname, route) {
   const args = [
     '--silent',
     '--show-error',
     '--ipv4',
-    '--max-time', '20',
+    '--max-time', '25',
     '--connect-timeout', '12',
     '-X', 'POST',
     '-H', 'Content-Type: application/json',
@@ -225,7 +241,9 @@ function runCurl(url, body, hostname, resolveArg) {
     '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
     '-w', '%{http_code}',
   ];
-  if (resolveArg) args.push('--resolve', resolveArg);
+  if (route && route.proxy) args.push('-x', route.proxy);
+  else args.push('--noproxy', '*');
+  if (route && route.resolve) args.push('--resolve', route.resolve);
   args.push('--url', url);
   return new Promise((resolve, reject) => {
     let child;
@@ -267,6 +285,18 @@ function runCurl(url, body, hostname, resolveArg) {
         return;
       }
       const detail = errText.replace(url, 'the Teams address');
+      if (status >= 500) {
+        const error = new Error(`Teams webhook returned HTTP ${status}`);
+        error.status = status;
+        reject(error);
+        return;
+      }
+      if (status === 407) {
+        const error = new Error('Teams webhook proxy asked for authentication');
+        error.status = 407;
+        reject(error);
+        return;
+      }
       if (status === 401 || status === 403) {
         const error = new Error(`Teams rejected this webhook (HTTP ${status}). Open the flow, set Who can trigger the flow to Anyone, save, then use Copy webhook link and paste that full address.`);
         error.status = status;
@@ -299,12 +329,21 @@ function runCurl(url, body, hostname, resolveArg) {
 function postViaCurl(url, body) {
   const parsed = new URL(url);
   const hostname = parsed.hostname;
-  const fallback = gatewayFallback[hostname.toLowerCase()] || '';
-  const pinned = !proxyFromEnv() && fallback ? `${hostname}:443:${fallback}` : '';
-  return runCurl(url, body, hostname, '').catch((err) => {
-    if (!err || err.code === 'ENOENT' || err.status || !pinned) throw err;
-    return runCurl(url, body, hostname, pinned);
-  });
+  const proxy = String(proxyFromEnv() || '').trim();
+  const routes = proxy ? [{ proxy }, {}] : [{}];
+  let index = 0;
+  const next = (last) => {
+    if (index >= routes.length) return Promise.reject(last || new Error('Teams webhook failed'));
+    const route = routes[index];
+    index += 1;
+    return runCurl(url, body, hostname, route).catch((err) => {
+      if (!err || err.code === 'ENOENT') throw err;
+      const status = Number(err.status) || 0;
+      if (status >= 400 && status < 500 && status !== 407) throw err;
+      return next(err);
+    });
+  };
+  return next();
 }
 
 function postWebhook(url, payload, options) {
@@ -494,24 +533,21 @@ function clickTime(iso) {
 }
 
 function testCard(cfg, when) {
-  return {
-    type: 'message',
-    text: 'UDP Sanity test',
-    attachments: [
-      {
-        contentType: 'application/vnd.microsoft.card.adaptive',
-        content: {
-          $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
-          type: 'AdaptiveCard',
-          version: '1.4',
-          body: [
-            { type: 'TextBlock', text: 'UDP Sanity test', weight: 'Bolder', wrap: true },
-            { type: 'TextBlock', text: `Clicked at ${when || clickTime()}. The background sender posted this.`, wrap: true },
+  return messageCard('UDP Sanity · webhook test', 'Good', [
+    {
+      type: 'Container',
+      items: [
+        { type: 'TextBlock', text: 'Test alert. Nothing is wrong.', weight: 'Bolder', wrap: true, color: 'Good' },
+        {
+          type: 'FactSet',
+          facts: [
+            { title: 'Sent at', value: when || clickTime() },
+            { title: 'Sent by', value: 'UDP Sanity' },
           ],
         },
-      },
-    ],
-  };
+      ],
+    },
+  ]);
 }
 
 function queueWebhookTest() {

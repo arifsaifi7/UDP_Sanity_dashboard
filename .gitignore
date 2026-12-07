@@ -5,6 +5,7 @@ backend/data/*.db
 backend/data/*.db-*
 **/relay-key
 backend/data/scenario-cache.json
+backend/data/detail-cache.json
 *.tar.gz
 *.tar.xz
 **/__pycache__/

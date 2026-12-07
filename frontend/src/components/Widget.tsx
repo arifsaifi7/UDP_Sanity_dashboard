@@ -207,6 +207,7 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
   const [recordSlice, setRecordSlice] = useState('');
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [recordsErr, setRecordsErr] = useState<string | null>(null);
+  const [recordsNote, setRecordsNote] = useState('');
   const [recordRows, setRecordRows] = useState<Array<Record<string, any>>>([]);
   const [recordTotal, setRecordTotal] = useState(0);
   const [recordQuery, setRecordQuery] = useState('');
@@ -497,17 +498,47 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
     setRecordSlice(name);
     setRecordQuery(name);
     setRecordsOpen(true);
-    setRecordsLoading(true);
     setRecordsErr(null);
+    setRecordsNote('');
+    let showedSaved = false;
+    try {
+      const saved = sessionStorage.getItem(`udp_rec_${scenario.id}`);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { rows?: Array<Record<string, any>>; total?: number };
+        if (Array.isArray(parsed.rows) && parsed.rows.length) {
+          setRecordRows(parsed.rows);
+          setRecordTotal(parsed.total ?? parsed.rows.length);
+          showedSaved = true;
+          setRecordsNote('Showing saved rows');
+        }
+      }
+    } catch {
+      /* a bad saved copy is ignored */
+    }
+    setRecordsLoading(!showedSaved);
     try {
       const url = `/scenarios/${scenario.id}/records${connectionId ? `?conn=${connectionId}` : ''}`;
       const r = await api.post(url, undefined, { timeout: 40000 });
-      setRecordRows(r.data.rows || []);
-      setRecordTotal(r.data.total ?? r.data.rows?.length ?? 0);
+      const rows = r.data.rows || [];
+      setRecordRows(rows);
+      setRecordTotal(r.data.total ?? rows.length);
+      setRecordsNote(r.data.cached ? '' : '');
+      try {
+        sessionStorage.setItem(
+          `udp_rec_${scenario.id}`,
+          JSON.stringify({ rows: rows.slice(0, 500), total: r.data.total ?? rows.length })
+        );
+      } catch {
+        /* the browser can refuse a large copy */
+      }
     } catch (e: any) {
-      setRecordRows([]);
-      setRecordTotal(0);
-      setRecordsErr(e?.response?.data?.error || e.message || 'Could not load records');
+      if (!showedSaved) {
+        setRecordRows([]);
+        setRecordTotal(0);
+        setRecordsErr(e?.response?.data?.error || e.message || 'Could not load records');
+      } else {
+        setRecordsNote('Showing saved rows. A fresh fetch did not finish.');
+      }
     } finally {
       setRecordsLoading(false);
     }
@@ -618,7 +649,12 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
   const valueField = resolveColumn(columnKeys, scenario.value_field) || detectValue(rows);
   const singleValue = rows.length ? numericValue(rows[0], valueField) : NaN;
   const compact =
-    (scenario.chart_type === 'kpi' || scenario.chart_type === 'gauge') && !scenario.graph_type;
+    (scenario.chart_type === 'kpi' || scenario.chart_type === 'gauge') &&
+    scenario.graph_type !== 'line' &&
+    scenario.graph_type !== 'bar' &&
+    scenario.graph_type !== 'area' &&
+    scenario.graph_type !== 'rank' &&
+    scenario.graph_type !== 'share';
   const fitContent =
     scenario.graph_type === 'pie' ||
     scenario.graph_type === 'donut' ||
@@ -699,15 +735,29 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
             data?.kpiLeft,
             data?.kpiRight,
             data?.kpiLeftError,
-            data?.kpiRightError
+            data?.kpiRightError,
+            state
           )}
         </div>
       )}
 
-      <div className={`${stretch ? 'mt-auto text-[11px]' : compact ? 'mt-0.5 text-[9px]' : 'mt-2 text-[11px]'} flex items-center justify-between text-slate-400`}>
-        <span>
-          {scenario.category} · {chartTypeLabels[scenario.chart_type] || scenario.chart_type}
-          {scenario.unit ? ` · ${scenario.unit}` : ''}
+      <div className={`${stretch ? 'mt-auto text-[11px]' : compact ? 'mt-1 text-[10px]' : 'mt-2 text-[11px]'} flex items-center justify-between gap-2 text-slate-400`}>
+        <span className="flex min-w-0 items-center gap-2">
+          {scenario.detail_query?.trim() ? (
+            <button type="button" className="font-semibold text-slate-600 hover:text-slate-900" onClick={() => openRecords()}>
+              Records
+            </button>
+          ) : null}
+          <button type="button" className="hover:text-slate-700" onClick={() => navigate('/alert-history')}>
+            History
+          </button>
+          {admin ? (
+            <button type="button" className="text-emerald-700 hover:text-emerald-800" onClick={() => (scenario.detail_query?.trim() ? openRecords() : navigate('/settings/heal-sop'))}>
+              Heal
+            </button>
+          ) : null}
+          {scenario.alert_on_warning || scenario.alert_on_critical ? <span title="Alert is on">Alert</span> : null}
+          {scenario.webhook_on_warning || scenario.webhook_on_critical ? <span title="Teams delivery is on">Teams</span> : null}
         </span>
         <span title={refreshNote || undefined}>
           {data?.connectionName || ''} · {data?.fetchedAt ? new Date(data.fetchedAt).toLocaleTimeString() : ''}
@@ -752,7 +802,7 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
               <button
                 type="button"
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
-                disabled={!healJobId || healing || recordsLoading}
+                disabled={!healJobId || healing || (recordsLoading && !recordRows.length)}
                 onClick={runHeal}
               >
                 {healing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
@@ -779,9 +829,9 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
           </div>
         }
       >
-        {recordsLoading ? (
+        {recordsLoading && !recordRows.length ? (
           <div className="text-sm text-slate-400 py-8 text-center">Loading records…</div>
-        ) : recordsErr ? (
+        ) : recordsErr && !recordRows.length ? (
           <div className="text-sm text-red-600">{recordsErr}</div>
         ) : recordRows.length === 0 ? (
           <div className="text-sm text-slate-400 py-6 text-center">No records</div>
@@ -793,6 +843,8 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
                 : recordTotal > recordRows.length
                   ? `Showing ${recordRows.length} of ${recordTotal} rows`
                   : `${recordRows.length} row(s)`}
+              {recordsNote ? ` · ${recordsNote}` : ''}
+              {recordsLoading ? ' · refreshing' : ''}
               {cellSel
                 ? ` · ${(Math.abs(cellSel.fr - cellSel.ar) + 1) * (Math.abs(cellSel.fc - cellSel.ac) + 1)} cell${
                     (Math.abs(cellSel.fr - cellSel.ar) + 1) * (Math.abs(cellSel.fc - cellSel.ac) + 1) === 1 ? '' : 's'
@@ -1175,6 +1227,15 @@ function detectValue(rows: any[]) {
   return keys.find((k) => typeof rows[0][k] === 'number') || keys[keys.length - 1];
 }
 
+function toneColor(state: string, fallback: string) {
+  if (state === 'critical') return '#e11d48';
+  if (state === 'warning') return '#d97706';
+  if (state === 'ok') return '#059669';
+  return fallback;
+}
+
+const SPLIT_COLORS = ['#e11d48', '#f97316', '#eab308', '#22c55e', '#0ea5e9', '#6366f1', '#94a3b8'];
+
 function KpiNumber({
   scenario,
   singleValue,
@@ -1183,6 +1244,7 @@ function KpiNumber({
   right,
   leftError,
   rightError,
+  tone,
 }: {
   scenario: Scenario;
   singleValue: number;
@@ -1191,10 +1253,12 @@ function KpiNumber({
   right?: number | null;
   leftError?: string;
   rightError?: string;
+  tone?: string;
 }) {
-  const color = scenario.color || '#e60023';
+  const color = toneColor(tone || '', scenario.color || '#e60023');
   const value = Number.isFinite(singleValue) ? singleValue : null;
   const compactKpi = !scenario.graph_type;
+  const denseKpi = scenario.graph_type === 'pie' || scenario.graph_type === 'donut';
   const sides = !!(scenario.kpi_left_label || scenario.kpi_right_label);
   const figure = (
     <div className="flex flex-col items-center justify-center">
@@ -1203,7 +1267,7 @@ function KpiNumber({
         onClick={() => onDrill?.()}
         disabled={!onDrill}
         title={onDrill ? 'Show records' : 'Add a records query on this scenario to open the rows'}
-        className={`${compactKpi ? 'text-sm' : (scenario.width || 6) <= 4 ? 'text-3xl' : 'text-5xl'} font-extrabold leading-none ${
+        className={`${compactKpi ? 'text-sm' : denseKpi ? 'text-2xl' : (scenario.width || 6) <= 4 ? 'text-3xl' : 'text-5xl'} font-extrabold leading-none ${
           onDrill ? 'cursor-pointer hover:underline decoration-2 underline-offset-4' : 'cursor-default'
         }`}
         style={{ color }}
@@ -1256,6 +1320,58 @@ function GaugeNumber({ scenario, singleValue }: { scenario: Scenario; singleValu
       </div>
       <div className="text-3xl font-bold" style={{ color }}>
         {v.toLocaleString()}
+      </div>
+    </div>
+  );
+}
+
+function CompactSplit({
+  scenario,
+  rows,
+  onDrill,
+}: {
+  scenario: Scenario;
+  rows: any[];
+  onDrill?: (slice?: string) => void;
+}) {
+  const keys = Object.keys(rows[0] || {});
+  const labelKey = resolveColumn(keys, scenario.graph_label_field) || detectLabel(rows);
+  const valueKey = resolveColumn(keys, scenario.graph_value_field) || detectValue(rows);
+  const parts = rows
+    .map((row) => ({
+      label: String(readField(row, labelKey) ?? '').trim() || 'Value',
+      value: Number(readField(row, valueKey)),
+    }))
+    .filter((part) => part.label && Number.isFinite(part.value) && !/^total$/i.test(part.label))
+    .sort((a, b) => b.value - a.value);
+  const total = parts.reduce((sum, part) => sum + part.value, 0);
+  if (!parts.length) return null;
+  return (
+    <div className="mt-2">
+      <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
+        {parts.map((part, index) => (
+          <button
+            key={`${part.label}-${index}`}
+            type="button"
+            title={`${part.label}: ${part.value.toLocaleString()}`}
+            className="h-full"
+            style={{
+              width: `${total > 0 ? (part.value / total) * 100 : 0}%`,
+              background: SPLIT_COLORS[index % SPLIT_COLORS.length],
+            }}
+            onClick={() => onDrill?.(part.label)}
+          />
+        ))}
+      </div>
+      <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] leading-tight text-slate-500">
+        {parts.slice(0, 3).map((part, index) => (
+          <button key={part.label} type="button" className="inline-flex items-center gap-1 hover:text-slate-800" onClick={() => onDrill?.(part.label)}>
+            <span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: SPLIT_COLORS[index % SPLIT_COLORS.length] }} />
+            <span className="max-w-[9rem] truncate">{part.label}</span>
+            <span className="tabular-nums text-slate-700">{part.value.toLocaleString()}</span>
+          </button>
+        ))}
+        {parts.length > 3 ? <span>+{parts.length - 3}</span> : null}
       </div>
     </div>
   );
@@ -1320,7 +1436,8 @@ function renderChart(
   kpiLeft?: number | null,
   kpiRight?: number | null,
   kpiLeftError?: string,
-  kpiRightError?: string
+  kpiRightError?: string,
+  tone?: string
 ) {
   const color = scenario.color || '#e60023';
   const chartType = scenario.chart_type;
@@ -1336,6 +1453,7 @@ function renderChart(
           right={kpiRight}
           leftError={kpiLeftError}
           rightError={kpiRightError}
+          tone={tone}
         />
       ) : (
         <GaugeNumber scenario={scenario} singleValue={singleValue} />
@@ -1343,19 +1461,28 @@ function renderChart(
     if (!scenario.graph_type) return number;
     const donut = scenario.graph_type === 'pie' || scenario.graph_type === 'donut';
     const sides = !!(scenario.kpi_left_label || scenario.kpi_right_label);
-    return (
-      <div className={donut ? 'flex flex-col gap-2' : 'h-full flex flex-col gap-2'}>
-        {donut ? (
-          sides ? (
-            <div className="grid grid-cols-2 shrink-0 gap-2">
+    if (donut) {
+      return (
+        <div>
+          {sides ? (
+            <div className="mb-1 grid grid-cols-2 gap-2">
               <SideStat label={scenario.kpi_left_label} value={kpiLeft} error={kpiLeftError} />
               <SideStat label={scenario.kpi_right_label} value={kpiRight} error={kpiRightError} align="end" />
             </div>
-          ) : null
-        ) : (
-          <div className="shrink-0">{number}</div>
-        )}
-        <KpiGraph scenario={scenario} rows={graphRows} error={graphError} onDrill={donut ? onDrill : undefined} />
+          ) : null}
+          {number}
+          {graphError && !graphRows.length ? (
+            <div className="mt-1 rounded-lg bg-red-50 px-2 py-1 text-[10px] text-red-600">{graphError}</div>
+          ) : (
+            <CompactSplit scenario={scenario} rows={graphRows} onDrill={onDrill} />
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="h-full flex flex-col gap-2">
+        <div className="shrink-0">{number}</div>
+        <KpiGraph scenario={scenario} rows={graphRows} error={graphError} />
       </div>
     );
   }
