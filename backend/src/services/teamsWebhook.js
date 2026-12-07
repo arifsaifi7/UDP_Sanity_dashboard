@@ -13,6 +13,74 @@ function wantsWebhook(level, scenario) {
   return false;
 }
 
+const alertStateFile = path.join(__dirname, '..', '..', 'data', 'teams-alert-state.json');
+
+function loadAlertState() {
+  try {
+    const data = JSON.parse(fs.readFileSync(alertStateFile, 'utf8'));
+    if (!data || typeof data !== 'object' || !data.alerts || typeof data.alerts !== 'object') return { alerts: {} };
+    return data;
+  } catch (_) {
+    return { alerts: {} };
+  }
+}
+
+function saveAlertState(data) {
+  const dir = path.dirname(alertStateFile);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${alertStateFile}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, alertStateFile);
+}
+
+function noteClear(id) {
+  if (!id) return;
+  const state = loadAlertState();
+  const row = state.alerts[id];
+  if (!row) return;
+  row.clear = Number(row.clear || 0) + 1;
+  if (row.clear >= 3) delete state.alerts[id];
+  else state.alerts[id] = row;
+  saveAlertState(state);
+}
+
+function needsSend(id, level, count) {
+  if (!id) return true;
+  const state = loadAlertState();
+  const row = state.alerts[id] || {};
+  row.clear = 0;
+  row.seen = Date.now();
+  const amount = Number.isFinite(count) ? count : Number(row.count) || 0;
+  const fresh = !row.posted;
+  const rose = row.posted && level === 'critical' && row.severity !== 'critical';
+  const was = Number(row.count) || 0;
+  const doubled = row.posted && was > 0 && amount >= was * 2;
+  row.severity = level;
+  row.count = amount;
+  state.alerts[id] = row;
+  saveAlertState(state);
+  return fresh || rose || doubled;
+}
+
+function markPosted(alertId) {
+  let alert;
+  try {
+    alert = db.prepare('SELECT scenario_id, level, value FROM alert_history WHERE id = ?').get(alertId);
+  } catch (_) {
+    return;
+  }
+  if (!alert || !alert.scenario_id) return;
+  const state = loadAlertState();
+  const row = state.alerts[alert.scenario_id] || {};
+  row.posted = true;
+  row.severity = String(alert.level || row.severity || '').toLowerCase();
+  const amount = Number(String(alert.value || '').replace(/,/g, ''));
+  if (Number.isFinite(amount)) row.count = amount;
+  row.postedAt = Date.now();
+  state.alerts[alert.scenario_id] = row;
+  saveAlertState(state);
+}
+
 function plainTable(rows) {
   if (!rows || !rows.length) return '';
   const headers = Object.keys(rows[0]).slice(0, 6);
@@ -24,59 +92,74 @@ function plainTable(rows) {
   return lines.join('\n');
 }
 
-function messageCard(title, color, blocks) {
+function clip(value, limit) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(0, limit - 1))}…`;
+}
+
+function messageCard(title, color, blocks, pageUrl) {
+  const content = {
+    $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+    type: 'AdaptiveCard',
+    version: '1.4',
+    msteams: { width: 'Full' },
+    body: [
+      {
+        type: 'TextBlock',
+        text: title,
+        weight: 'Bolder',
+        size: 'Medium',
+        wrap: true,
+        color,
+      },
+      ...blocks,
+    ],
+  };
+  const link = String(pageUrl || '').trim();
+  if (/^https?:\/\//i.test(link)) {
+    content.actions = [{ type: 'Action.OpenUrl', title: 'Open dashboard', url: link }];
+  }
+  const text = clip(title, 300);
   return {
     type: 'message',
+    text,
     attachments: [
       {
         contentType: 'application/vnd.microsoft.card.adaptive',
         contentUrl: null,
-        content: {
-          $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
-          type: 'AdaptiveCard',
-          version: '1.4',
-          msteams: { width: 'Full' },
-          body: [
-            {
-              type: 'TextBlock',
-              text: title,
-              weight: 'Bolder',
-              size: 'Medium',
-              wrap: true,
-              color,
-            },
-            ...blocks,
-          ],
-        },
+        content,
       },
     ],
   };
 }
 
-function cardBody(title, text, rows, level) {
+function cardBody(title, text, rows, level, scenario, pageUrl) {
   const color = level === 'critical' ? 'Attention' : level === 'ok' ? 'Good' : 'Warning';
   const head = level === 'ok' ? 'RESOLVED' : String(level || 'warning').toUpperCase();
-  const facts = [];
-  if (text) facts.push({ title: 'Detail', value: String(text).slice(0, 300) });
+  const name = (scenario && scenario.name) || title || 'Alert';
+  const lob = (scenario && (scenario.lob || scenario.category)) || '';
+  const count = rows && rows.length ? String(rows.length) : '';
+  const reason = clip(text, 300);
+  const action = clip(scenario && scenario.description, 300);
+  const detail = [lob, count, reason].filter(Boolean).join(' · ');
+  const items = [
+    { type: 'TextBlock', text: `${head} · ${clip(name, 220)}`, weight: 'Bolder', wrap: true, color },
+  ];
+  if (detail) items.push({ type: 'TextBlock', text: clip(detail, 500), wrap: true });
+  if (action) items.push({ type: 'TextBlock', text: action, wrap: true, isSubtle: true });
   const table = plainTable(rows);
-  if (table) facts.push({ title: 'Rows', value: table.slice(0, 300) });
-  return messageCard(`UDP Sanity alert · ${title || 'Alert'}`, color, [
+  if (table) items.push({ type: 'TextBlock', text: clip(table, 300), wrap: true, fontType: 'Monospace' });
+  const heading = level === 'ok' ? 'UDP Sanity · resolved' : 'UDP Sanity · 1 new alert';
+  return messageCard(heading, color, [
+    { type: 'TextBlock', text: level === 'ok' ? 'Resolved' : '1 new alert', wrap: true, isSubtle: true, spacing: 'None' },
     {
       type: 'Container',
       separator: true,
       spacing: 'Medium',
-      items: [
-        {
-          type: 'TextBlock',
-          text: `${head} · ${title || 'Alert'}`,
-          weight: 'Bolder',
-          wrap: true,
-          color,
-        },
-        facts.length ? { type: 'FactSet', facts } : { type: 'TextBlock', text: ' ', wrap: true },
-      ],
+      items,
     },
-  ]);
+  ], pageUrl);
 }
 
 function within(ms, work) {
@@ -247,18 +330,18 @@ function runCurl(url, body, hostname, route) {
   const args = [
     '--silent',
     '--show-error',
-    '--ipv4',
+    '--http1.1',
     '--max-time', '25',
     '--connect-timeout', '12',
     '-X', 'POST',
     '-H', 'Content-Type: application/json',
-    '-H', 'User-Agent: UDP-Sanity-Dashboard',
     '--data-binary', '@-',
     '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
     '-w', '%{http_code}',
   ];
   if (route && route.proxy) args.push('-x', route.proxy);
-  else if (route && route.direct) args.push('--noproxy', '*');
+  else args.push('--ipv4');
+  if (route && route.direct) args.push('--noproxy', '*');
   if (route && route.resolve) args.push('--resolve', route.resolve);
   args.push('--url', url);
   return new Promise((resolve, reject) => {
@@ -445,22 +528,27 @@ async function deliverWebhook(cfg, scenario, rows, level, pageUrl, options) {
   const vars = messageVars(scenario, rows, level, pageUrl);
   const title = fill(scenario.webhook_subject || scenario.email_subject || cfg.subject, vars);
   const text = fill(scenario.webhook_body || scenario.email_body || cfg.body, vars);
-  await postWebhook(cfg.webhookUrl, cardBody(title, text, rows, level), options);
+  await postWebhook(cfg.webhookUrl, cardBody(title, text, rows, level, scenario, pageUrl), options);
   return { sent: true, chat: cfg.webhookChat || '' };
 }
 
 async function maybeNotifyWebhook(scenario, rows, pageUrl) {
   const { evaluateScenarioThresholdLevel } = require('./thresholdLevel');
   const level = evaluateScenarioThresholdLevel(scenario, rows);
-  if (!wantsWebhook(level, scenario)) return null;
+  if (!wantsWebhook(level, scenario)) {
+    noteClear(scenario && scenario.id);
+    return null;
+  }
   const cfg = publicStatus();
   if (!cfg.webhookConfigured) return null;
   const last = scenario.webhook_last_sent_at ? Date.parse(scenario.webhook_last_sent_at) : 0;
   if (last && Date.now() - last < cfg.repeatSeconds * 1000) return { skipped: 'cooldown', level };
   const vars = messageVars(scenario, rows, level, pageUrl);
+  const count = Number(String(vars.value || '').replace(/,/g, ''));
+  if (!needsSend(scenario && scenario.id, level, count)) return { skipped: 'already-sent', level };
   const title = fill(scenario.webhook_subject || scenario.email_subject || cfg.subject, vars);
   const text = fill(scenario.webhook_body || scenario.email_body || cfg.body, vars);
-  const card = cardBody(title, text, rows, level);
+  const card = cardBody(title, text, rows, level, scenario, pageUrl);
   const payload = mailerPayload(cfg, scenario, rows, level, pageUrl);
   payload.subject = title;
   payload.body_template = text;
@@ -571,7 +659,7 @@ function testCard(cfg, when) {
         },
       ],
     },
-  ]);
+  ], '');
 }
 
 async function queueWebhookTest() {
@@ -675,6 +763,7 @@ function finishOutbox(body) {
     now,
     row.id
   );
+  if (ok) markPosted(row.alert_id);
   updateAlert(row.alert_id, ok ? 'sent' : 'failed', detail);
   console.log(`[teams] background alert ${ok ? 'sent' : 'failed'}${status ? ` HTTP ${status}` : ''}`);
   return true;
@@ -721,14 +810,16 @@ function retryAlertDelivery(row) {
     vars.date = vars.timestamp;
     const title = fill(scenario.webhook_subject || scenario.email_subject || cfg.subject, vars);
     const text = fill(scenario.webhook_body || scenario.email_body || cfg.body, vars);
-    card = cardBody(title, text, null, row.level);
+    card = cardBody(title, text, null, row.level, scenario, '');
   }
   if (!card) {
     card = cardBody(
       saved.subject || row.subject || 'UDP Sanity alert',
       saved.body_template || row.body || '',
       null,
-      row.level
+      row.level,
+      null,
+      ''
     );
   }
   updateAlert(row.id, 'queued', 'Queued again. The dashboard server will post this template.');
