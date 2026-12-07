@@ -7,6 +7,7 @@ import LoadNotice from '../components/LoadNotice';
 import type { Scenario } from '../lib/types';
 import Widget from '../components/Widget';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
+import StatusCountBoard from '../components/StatusCountBoard';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -742,7 +743,11 @@ export default function Dashboard() {
           </div>
         ) : (
           <div className="space-y-4">
-            <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+            {isSanityBoard(category) ? (
+              <StatusCountBoard category={category} scenarios={filtered} connectionId={active?.id} />
+            ) : (
+              <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+            )}
           </div>
         )}
       </section>
@@ -884,6 +889,10 @@ export function StatusLobMatrix({
 }
 
 const LINK_TAB_COLORS = ['#e60023', '#ff6f00', '#0f766e', '#2563eb', '#7c3aed', '#db2777', '#15803d', '#b45309'];
+
+function isSanityBoard(category?: string) {
+  return /^\s*sanity\s*$/i.test(category || '');
+}
 
 function isBillFeed(category?: string) {
   return /bill[\s_-]*feed/i.test(category || '');

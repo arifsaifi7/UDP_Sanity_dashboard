@@ -590,8 +590,8 @@ function sanityLobQuery(lobId) {
     a.ACTION_NAME,
     a.STATUS,
     COUNT(*) AS TOTAL_COUNT
-FROM UDP_USER.order_details a
-JOIN UDP_USER.DUNNING_profile_details b
+FROM UDP_USER.order_details@udprpt a
+JOIN UDP_USER.DUNNING_profile_details@udprpt b
     ON a.DUNNING_PROFILE_ID = b.DUNNING_PROFILE_ID
 WHERE a.START_DATE BETWEEN TRUNC(SYSDATE) AND SYSDATE
   AND a.ACTION_NAME IN ('UNBARRING', 'RESUMPTION')
@@ -679,6 +679,25 @@ function ensureSanityScenarios() {
   db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('sanity_tab_scenarios_v1', '1');
 }
 
+// The first version of these checks read the local tables. Point them at the
+// reporting database (@udprpt). A check someone already edited to use @udprpt is left alone.
+function ensureSanityQueryLink() {
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('sanity_tab_query_link_v2');
+  if (done) return;
+  SANITY_LOBS.forEach((entry) => {
+    const name = `Sanity Unbarring/Resumption - ${entry.label}`;
+    const row = db.prepare('SELECT id, query FROM scenarios WHERE name = ?').get(name);
+    if (!row || /@udprpt/i.test(String(row.query || ''))) return;
+    const sql = sanityLobQuery(entry.lobId);
+    db.prepare('UPDATE scenarios SET query = ?, detail_query = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(
+      sql,
+      sql,
+      row.id
+    );
+  });
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('sanity_tab_query_link_v2', '1');
+}
+
 function ensureSanityTabOrder() {
   const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('sanity_tab_order_v1');
   if (done) return;
@@ -713,6 +732,7 @@ function ensureSanityTabOrder() {
 
 function ensureSanityTab() {
   ensureSanityScenarios();
+  ensureSanityQueryLink();
   ensureSanityTabOrder();
 }
 
