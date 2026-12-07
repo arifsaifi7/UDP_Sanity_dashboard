@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
+import toast from 'react-hot-toast';
 import type { Scenario } from '../lib/types';
 import { evaluateScenarioThresholdLevel, type ThresholdLevel } from '../lib/thresholdEvaluation';
+import RecordsWindow from './RecordsWindow';
 
 export type HealthBand = 'healthy' | 'warning' | 'critical' | 'ungraded';
 
@@ -27,6 +29,13 @@ const BAND_BADGE: Record<HealthBand, string> = {
 };
 
 const RANK: Record<HealthBand, number> = { critical: 0, warning: 1, healthy: 2, ungraded: 3 };
+const SLICE_COLORS = ['#e11d48', '#f97316', '#eab308', '#22c55e', '#0ea5e9', '#6366f1', '#94a3b8'];
+
+interface SlicePart {
+  label: string;
+  value: number;
+  color: string;
+}
 
 export function gradeScenario(scenario: Scenario): HealthBand {
   const rows = scenario.snapshot?.rows;
@@ -130,6 +139,56 @@ function barText(split: Split, band: HealthBand, share: number) {
   return count ? formatCount(count) : '';
 }
 
+function namedColumn(keys: string[], wanted?: string | null) {
+  const name = (wanted || '').trim();
+  if (!name) return '';
+  return keys.find((key) => key.toUpperCase() === name.toUpperCase()) || '';
+}
+
+function graphSlices(scenario: Scenario): SlicePart[] | null {
+  const rows = scenario.snapshot?.graphRows || [];
+  if (!rows.length) return null;
+  const keys = Object.keys(rows[0] || {});
+  if (!keys.length) return null;
+  const labelKey = namedColumn(keys, scenario.graph_label_field) || keys.find((key) => typeof rows[0][key] === 'string') || keys[0];
+  const valueKey =
+    namedColumn(keys, scenario.graph_value_field) ||
+    keys.find((key) => key !== labelKey && typeof rows[0][key] === 'number') ||
+    '';
+  if (!valueKey) return null;
+  const parts = rows
+    .map((row, index) => ({
+      label: String(row[labelKey] ?? '').trim() || 'Value',
+      value: Number(row[valueKey]),
+      color: SLICE_COLORS[index % SLICE_COLORS.length],
+    }))
+    .filter((part) => part.label && Number.isFinite(part.value) && !/^total$/i.test(part.label));
+  return parts.length ? parts : null;
+}
+
+function SliceBar({ parts, onOpen }: { parts: SlicePart[]; onOpen: (label: string) => void }) {
+  const total = parts.reduce((sum, part) => sum + Math.max(part.value, 0), 0);
+  return (
+    <div className="flex h-7 overflow-hidden rounded-md bg-slate-100">
+      {parts.map((part) => {
+        const share = total > 0 ? Math.max(part.value, 0) / total : 0;
+        return (
+          <button
+            key={part.label}
+            type="button"
+            title={`${part.label}: ${formatCount(part.value)}`}
+            className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold text-white"
+            style={{ flex: `${Math.max(part.value, 0)} 1 0%`, background: part.color }}
+            onClick={() => onOpen(part.label)}
+          >
+            {share >= 0.14 ? formatCount(part.value) : ''}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function DistributionBar({ split }: { split: Split }) {
   if (split.mode === 'empty') {
     return (
@@ -182,11 +241,14 @@ export function bandColor(band: HealthBand) {
 export default function CategoryVisibility({
   category,
   scenarios,
+  connectionId,
 }: {
   category: string;
   scenarios: Scenario[];
+  connectionId?: string | null;
 }) {
   const [query, setQuery] = useState('');
+  const [records, setRecords] = useState<{ scenario: Scenario; slice: string } | null>(null);
   const counts = useMemo(() => tallyBands(scenarios), [scenarios]);
   const highest = worstBand(counts);
   const checks = useMemo(() => {
@@ -202,12 +264,12 @@ export default function CategoryVisibility({
   }, [scenarios, query]);
   const mix = (['critical', 'warning', 'healthy', 'ungraded'] as HealthBand[]).filter((band) => counts[band] > 0);
 
-  const openCheck = (id: string) => {
-    const node = document.getElementById(`scenario-widget-${id}`);
-    if (!node) return;
-    node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    node.classList.add('scenario-widget-focus');
-    window.setTimeout(() => node.classList.remove('scenario-widget-focus'), 2500);
+  const openRecords = (scenario: Scenario, slice = '') => {
+    if (!String(scenario.detail_query || '').trim()) {
+      toast.error('No records query is saved for this check.');
+      return;
+    }
+    setRecords({ scenario, slice });
   };
 
   return (
@@ -273,29 +335,38 @@ export default function CategoryVisibility({
             {checks.map((scenario) => {
               const band = gradeScenario(scenario);
               const split = splitOf(scenario);
+              const slices = graphSlices(scenario);
               const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
               return (
-                <button
+                <div
                   key={scenario.id}
-                  type="button"
-                  onClick={() => openCheck(scenario.id)}
-                  className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 text-left last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] md:gap-3"
+                  className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] md:gap-3"
                 >
-                  <span className="min-w-0">
+                  <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
                     <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
                     {detail ? <span className="block truncate text-[11px] text-slate-500">{detail}</span> : null}
-                  </span>
+                  </button>
                   <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>
                     {BAND_LABEL[band]}
                   </span>
-                  <DistributionBar split={split} />
-                  <span className="text-xs text-slate-500 md:text-right">{captionOf(scenario, split)}</span>
-                </button>
+                  {slices ? <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} /> : <DistributionBar split={split} />}
+                  <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
+                    {captionOf(scenario, split)}
+                  </button>
+                </div>
               );
             })}
           </div>
         )}
       </div>
+      {records ? (
+        <RecordsWindow
+          scenario={records.scenario}
+          connectionId={connectionId}
+          slice={records.slice}
+          onClose={() => setRecords(null)}
+        />
+      ) : null}
     </div>
   );
 }

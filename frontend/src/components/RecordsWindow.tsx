@@ -1,0 +1,264 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { CheckCircle2, Copy, Download, Loader2, Search } from 'lucide-react';
+import toast from 'react-hot-toast';
+import api from '../lib/api';
+import { displayValue } from '../lib/istTime';
+import { useAuth } from '../context/AuthContext';
+import { canChange } from '../lib/access';
+import Modal from './Modal';
+import type { Scenario } from '../lib/types';
+
+function csvCell(value: string) {
+  if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+function downloadCsv(name: string, columns: string[], rows: Array<Record<string, unknown>>) {
+  const lines = [columns.map(csvCell).join(',')];
+  rows.forEach((row) => lines.push(columns.map((column) => csvCell(displayValue(row[column]))).join(',')));
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+export default function RecordsWindow({
+  scenario,
+  connectionId,
+  slice,
+  onClose,
+}: {
+  scenario: Scenario;
+  connectionId?: string | null;
+  slice?: string;
+  onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const admin = canChange(user, 'reco');
+  const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [query, setQuery] = useState(slice || '');
+  const [healJobs, setHealJobs] = useState<Array<{ id: string; name: string }>>([]);
+  const [healJobId, setHealJobId] = useState('');
+  const [healing, setHealing] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setError('');
+      let showedSaved = false;
+      try {
+        const saved = sessionStorage.getItem(`udp_rec_${scenario.id}`);
+        if (saved) {
+          const parsed = JSON.parse(saved) as { rows?: Array<Record<string, unknown>>; total?: number };
+          if (!cancelled && Array.isArray(parsed.rows) && parsed.rows.length) {
+            setRows(parsed.rows);
+            setTotal(parsed.total ?? parsed.rows.length);
+            showedSaved = true;
+            setNote('Showing saved rows');
+          }
+        }
+      } catch {
+        /* a bad saved copy is ignored */
+      }
+      try {
+        const url = `/scenarios/${scenario.id}/records${connectionId ? `?conn=${encodeURIComponent(connectionId)}` : ''}`;
+        const response = await api.post(url, undefined, { timeout: 40000 });
+        if (cancelled) return;
+        const next = response.data.rows || [];
+        setRows(next);
+        setTotal(response.data.total ?? next.length);
+        setNote('');
+        try {
+          sessionStorage.setItem(
+            `udp_rec_${scenario.id}`,
+            JSON.stringify({ rows: next.slice(0, 500), total: response.data.total ?? next.length })
+          );
+        } catch {
+          /* the browser can refuse a large copy */
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        if (!showedSaved) {
+          setRows([]);
+          setTotal(0);
+          setError(err?.response?.data?.error || err.message || 'Could not load records');
+        } else {
+          setNote('Showing saved rows. A fresh fetch did not finish.');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [scenario.id, connectionId]);
+
+  useEffect(() => {
+    if (!admin) return;
+    api
+      .get<Array<{ id: string; name: string; enabled?: boolean }>>('/clearance-jobs', { params: { section: 'heal', view: 'summary' } })
+      .then((response) => {
+        const jobs = (response.data || []).filter((job) => job.enabled !== false);
+        setHealJobs(jobs.map((job) => ({ id: job.id, name: job.name })));
+        setHealJobId(jobs[0]?.id || '');
+      })
+      .catch(() => setHealJobs([]));
+  }, [admin]);
+
+  const columns = useMemo(() => (rows[0] ? Object.keys(rows[0]) : []), [rows]);
+  const shown = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return rows;
+    return rows.filter((row) => columns.some((column) => displayValue(row[column]).toLowerCase().includes(needle)));
+  }, [rows, columns, query]);
+
+  const copyShown = async () => {
+    const text = [columns.join('\t'), ...shown.map((row) => columns.map((column) => displayValue(row[column])).join('\t'))].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied');
+    } catch {
+      toast.error('Could not copy');
+    }
+  };
+
+  const runHeal = async () => {
+    if (!healJobId) {
+      toast.error('Choose a heal job. Add one under Settings → Heal SOP.');
+      return;
+    }
+    setHealing(true);
+    try {
+      await api.post(`/clearance-jobs/${healJobId}/run`, { inputs: {} });
+      const job = healJobs.find((item) => item.id === healJobId);
+      toast.success(`${job?.name || 'Heal'} started`);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || err.message || 'Heal failed');
+    } finally {
+      setHealing(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`${scenario.name}${slice ? ` · ${slice}` : ''} · records`}
+      width="max-w-[78vw]"
+      fill
+      frame="h-[64vh] max-h-[64vh]"
+      extra={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="relative">
+            <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input className="input h-8 w-44 pl-7 text-xs" value={query} placeholder="Search" onChange={(event) => setQuery(event.target.value)} />
+          </div>
+          <button type="button" className="btn-secondary" disabled={!shown.length || loading} onClick={copyShown}>
+            <Copy size={14} /> Copy
+          </button>
+          <button
+            type="button"
+            className="btn-primary !bg-brand-primary"
+            disabled={!rows.length || loading}
+            onClick={() => downloadCsv(`${scenario.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'records'}-records.csv`, columns, shown)}
+          >
+            <Download size={14} /> Download CSV
+          </button>
+          {admin ? (
+            <div className="flex min-w-[11rem] flex-col gap-1">
+              <button
+                type="button"
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                disabled={!healJobId || healing || (loading && !rows.length)}
+                onClick={runHeal}
+              >
+                {healing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                Heal
+              </button>
+              {healJobs.length ? (
+                <select className="input h-8 text-xs" value={healJobId} onChange={(event) => setHealJobId(event.target.value)}>
+                  {healJobs.map((job) => (
+                    <option key={job.id} value={job.id}>
+                      {job.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <button type="button" className="text-left text-[11px] text-emerald-700 underline" onClick={() => navigate('/settings/heal-sop')}>
+                  Add a heal job
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      }
+    >
+      {loading && !rows.length ? (
+        <div className="py-8 text-center text-sm text-slate-400">Loading records…</div>
+      ) : error && !rows.length ? (
+        <div className="text-sm text-red-600">{error}</div>
+      ) : rows.length === 0 ? (
+        <div className="py-6 text-center text-sm text-slate-400">No records</div>
+      ) : (
+        <div className="flex h-full min-h-0 flex-col gap-2">
+          <div className="shrink-0 text-xs text-slate-500">
+            {query.trim()
+              ? `${shown.length} of ${rows.length} shown`
+              : total > rows.length
+                ? `Showing ${rows.length} of ${total} rows`
+                : `${rows.length} row(s)`}
+            {note ? ` · ${note}` : ''}
+            {loading ? ' · refreshing' : ''}
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto pretty-scroll rounded-lg border border-slate-100">
+            <table className="w-max min-w-full border-collapse text-[11px] leading-tight">
+              <thead className="sticky top-0 z-10">
+                <tr>
+                  {columns.map((column) => (
+                    <th key={column} className="whitespace-nowrap border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-left font-semibold uppercase tracking-wide text-slate-500">
+                      {column}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {shown.length === 0 ? (
+                  <tr>
+                    <td colSpan={Math.max(columns.length, 1)} className="px-2 py-6 text-center text-slate-400">
+                      No rows match this search.
+                    </td>
+                  </tr>
+                ) : (
+                  shown.map((row, index) => (
+                    <tr key={index}>
+                      {columns.map((column) => {
+                        const text = displayValue(row[column]);
+                        return (
+                          <td key={column} title={text} className="max-w-[16rem] truncate whitespace-nowrap border-t border-slate-100 px-2 py-1 text-slate-700">
+                            {text}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}

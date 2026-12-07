@@ -5,7 +5,6 @@ import toast from 'react-hot-toast';
 import api, { requestError } from '../lib/api';
 import LoadNotice from '../components/LoadNotice';
 import type { Scenario } from '../lib/types';
-import { kpiBoard, looseKpi } from '../lib/kpiBoard';
 import Widget from '../components/Widget';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
 import { displayValue } from '../lib/istTime';
@@ -288,7 +287,6 @@ export default function Dashboard() {
   }, [sidebarCategories, category]);
 
   const filtered = category ? scenarios.filter((s) => s.category === category) : [];
-  const matrixIds = new Set(matrixPlacement(filtered).map((item) => item.scenario.id));
 
   const focusId = searchParams.get('focus');
   const focusCategory = searchParams.get('category');
@@ -744,68 +742,7 @@ export default function Dashboard() {
           </div>
         ) : (
           <div className="space-y-4">
-            <CategoryVisibility category={category} scenarios={filtered} />
-            <StatusLobMatrix scenarios={filtered} nonce={nonce} connectionId={active?.id} />
-            {(() => {
-              const free = filtered.filter((s) => !matrixIds.has(s.id));
-              const board = kpiBoard(free);
-              const boardIds = new Set(board.flatMap((row) => row.slots.flatMap((card) => (card ? [card.id] : []))));
-              const deckId = filtered.find((item) => isBillFeed(item.category))?.id;
-              const others = free
-                .filter((s) => !boardIds.has(s.id))
-                .slice()
-                .sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.name || '').localeCompare(b.name || ''));
-              return (
-                <>
-                  {board.map((row, rowIndex) => (
-                    <div
-                      key={`kpi-row-${row.row}-${rowIndex}`}
-                      className="kpi-board grid gap-4"
-                      style={{ ['--kpi-cols' as string]: row.across } as React.CSSProperties}
-                    >
-                      {row.slots.map((card, index) => (
-                        <div
-                          key={card?.id || `kpi-gap-${row.row}-${index}`}
-                          id={card ? `scenario-widget-${card.id}` : undefined}
-                          className={`min-w-0 scroll-mt-4 ${card ? 'h-full' : 'hidden md:block'}`}
-                        >
-                          {card ? (
-                            <Widget
-                              scenario={card}
-                              connectionId={active?.id}
-                              showExecutiveDeck={card.id === deckId}
-                              stretch
-                            />
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  ))}
-                  {others.length > 0 && (
-                    <div className="grid grid-cols-12 gap-4">
-                      {others.map((s) => {
-                        const isTable = s.chart_type === 'table';
-                        const colSpan = isTable ? 'md:col-span-12' : widthClass(s.width || 6);
-                        return (
-                          <div
-                            id={`scenario-widget-${s.id}`}
-                            key={`${s.id}-${nonce}`}
-                            className={`col-span-12 ${colSpan} scroll-mt-4`}
-                            style={isTable || looseKpi(s) ? undefined : { minHeight: 260 }}
-                          >
-                            <Widget
-                              scenario={s}
-                              connectionId={active?.id}
-                              showExecutiveDeck={s.id === deckId}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              );
-            })()}
+            <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
           </div>
         )}
       </section>

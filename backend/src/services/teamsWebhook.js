@@ -230,6 +230,8 @@ function proxyFromFile() {
   }
 }
 
+const AIRTEL_PROXY = 'http://appproxy.airtel.com:4145';
+
 function proxyFromEnv() {
   const fromEnv = String(
     process.env.https_proxy ||
@@ -238,7 +240,7 @@ function proxyFromEnv() {
     process.env.HTTP_PROXY ||
     ''
   ).trim();
-  return fromEnv || proxyFromFile();
+  return fromEnv || proxyFromFile() || AIRTEL_PROXY;
 }
 
 function runCurl(url, body, hostname, route) {
@@ -250,6 +252,7 @@ function runCurl(url, body, hostname, route) {
     '--connect-timeout', '12',
     '-X', 'POST',
     '-H', 'Content-Type: application/json',
+    '-H', 'User-Agent: UDP-Sanity-Dashboard',
     '--data-binary', '@-',
     '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
     '-w', '%{http_code}',
@@ -310,6 +313,13 @@ function runCurl(url, body, hostname, route) {
         reject(error);
         return;
       }
+      if (status === 403 && route && route.proxy) {
+        const error = new Error('The Airtel proxy refused the Teams connection (HTTP 403).');
+        error.status = 403;
+        error.proxyDenied = true;
+        reject(error);
+        return;
+      }
       if (status === 401 || status === 403) {
         const error = new Error(`Teams rejected this webhook (HTTP ${status}). Open the flow, set Who can trigger the flow to Anyone, save, then use Copy webhook link and paste that full address.`);
         error.status = status;
@@ -353,7 +363,7 @@ function postViaCurl(url, body) {
     return runCurl(url, body, hostname, route).catch((err) => {
       if (!err || err.code === 'ENOENT') throw err;
       const status = Number(err.status) || 0;
-      if (status >= 400 && status < 500 && status !== 407) throw err;
+      if (status >= 400 && status < 500 && status !== 407 && !(err && err.proxyDenied)) throw err;
       return next(err);
     });
   };
