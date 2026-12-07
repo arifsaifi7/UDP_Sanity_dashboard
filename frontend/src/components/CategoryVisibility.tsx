@@ -29,7 +29,36 @@ const BAND_BADGE: Record<HealthBand, string> = {
 };
 
 const RANK: Record<HealthBand, number> = { critical: 0, warning: 1, healthy: 2, ungraded: 3 };
-const SLICE_COLORS = ['#e11d48', '#f97316', '#eab308', '#22c55e', '#0ea5e9', '#6366f1', '#94a3b8'];
+const SLICE_COLORS = ['#1d4ed8', '#7c3aed', '#0284c7', '#4f46e5', '#0369a1', '#9333ea', '#1e3a8a', '#6366f1', '#0c4a6e', '#475569'];
+
+const CHECK_GROUPS: Array<{ title: string; names: string[] }> = [
+  {
+    title: 'After order creation Order control Mobility',
+    names: ['Mobility PIP (BARRING)', 'Mobility PIP (UNBARRING)', 'Mobility PIP (RESUMPTION)'],
+  },
+  {
+    title: 'After order creation Order control Telemedia',
+    names: ['Telemedia PIP (BARRING)', 'Telemedia PIP (RESUMPTION)', 'Telemedia PIP (UNBARRING)'],
+  },
+  {
+    title: 'Payment received and order not created',
+    names: [
+      'Barring BLACK',
+      'Barring Mobility',
+      'Barring Telemedia',
+      'Resumption BLACK',
+      'Resumption Mobility',
+      'Resumption Telemedia',
+      'Unbarring BLACK',
+      'Unbarring Mobility',
+      'Unbarring Telemedia',
+    ],
+  },
+];
+
+function checkKey(name: string) {
+  return name.replace(/\s+/g, ' ').trim().toLowerCase();
+}
 
 interface SlicePart {
   label: string;
@@ -251,17 +280,29 @@ export default function CategoryVisibility({
   const [records, setRecords] = useState<{ scenario: Scenario; slice: string } | null>(null);
   const counts = useMemo(() => tallyBands(scenarios), [scenarios]);
   const highest = worstBand(counts);
-  const checks = useMemo(() => {
+  const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return scenarios
-      .filter((scenario) => {
-        if (!needle) return true;
-        const hay = `${scenario.name || ''} ${scenario.description || ''} ${scenario.status_row || ''} ${scenario.lob || ''}`.toLowerCase();
-        return hay.includes(needle);
-      })
+    const visible = scenarios.filter((scenario) => {
+      if (!needle) return true;
+      const hay = `${scenario.name || ''} ${scenario.description || ''} ${scenario.status_row || ''} ${scenario.lob || ''}`.toLowerCase();
+      return hay.includes(needle);
+    });
+    const used = new Set<string>();
+    const grouped = CHECK_GROUPS.map((group) => {
+      const items = group.names
+        .map((name) => visible.find((scenario) => checkKey(scenario.name || '') === checkKey(name)))
+        .filter((scenario): scenario is Scenario => !!scenario);
+      items.forEach((scenario) => used.add(scenario.id));
+      return { title: group.title, items };
+    }).filter((group) => group.items.length);
+    const rest = visible
+      .filter((scenario) => !used.has(scenario.id))
       .slice()
       .sort((a, b) => RANK[gradeScenario(a)] - RANK[gradeScenario(b)] || (a.name || '').localeCompare(b.name || ''));
+    if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', items: rest });
+    return grouped;
   }, [scenarios, query]);
+  const checks = sections.flatMap((section) => section.items);
   const mix = (['critical', 'warning', 'healthy', 'ungraded'] as HealthBand[]).filter((band) => counts[band] > 0);
 
   const openRecords = (scenario: Scenario, slice = '') => {
@@ -332,30 +373,37 @@ export default function CategoryVisibility({
           <div className="px-4 py-8 text-center text-sm text-slate-500">No checks match this filter.</div>
         ) : (
           <div>
-            {checks.map((scenario) => {
-              const band = gradeScenario(scenario);
-              const split = splitOf(scenario);
-              const slices = graphSlices(scenario);
-              const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
-              return (
-                <div
-                  key={scenario.id}
-                  className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] md:gap-3"
-                >
-                  <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
-                    <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
-                    {detail ? <span className="block truncate text-[11px] text-slate-500">{detail}</span> : null}
-                  </button>
-                  <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>
-                    {BAND_LABEL[band]}
-                  </span>
-                  {slices ? <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} /> : <DistributionBar split={split} />}
-                  <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
-                    {captionOf(scenario, split)}
-                  </button>
-                </div>
-              );
-            })}
+            {sections.map((section) => (
+              <div key={section.title || 'checks'}>
+                {section.title ? (
+                  <div className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-sm font-bold text-slate-900">{section.title}</div>
+                ) : null}
+                {section.items.map((scenario) => {
+                  const band = gradeScenario(scenario);
+                  const split = splitOf(scenario);
+                  const slices = graphSlices(scenario);
+                  const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
+                  return (
+                    <div
+                      key={scenario.id}
+                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] md:gap-3"
+                    >
+                      <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
+                        <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
+                        {detail ? <span className="block truncate text-[11px] text-slate-500">{detail}</span> : null}
+                      </button>
+                      <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>
+                        {BAND_LABEL[band]}
+                      </span>
+                      {slices ? <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} /> : <DistributionBar split={split} />}
+                      <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
+                        {captionOf(scenario, split)}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         )}
       </div>

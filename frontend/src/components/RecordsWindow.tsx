@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, Copy, Download, Loader2, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Copy, Download, Loader2, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 import { displayValue } from '../lib/istTime';
@@ -8,6 +8,15 @@ import { useAuth } from '../context/AuthContext';
 import { canChange } from '../lib/access';
 import Modal from './Modal';
 import type { Scenario } from '../lib/types';
+
+function compareCells(a: unknown, b: unknown) {
+  const left = Number(String(a ?? '').replace(/,/g, ''));
+  const right = Number(String(b ?? '').replace(/,/g, ''));
+  const leftText = String(a ?? '').trim();
+  const rightText = String(b ?? '').trim();
+  if (leftText && rightText && Number.isFinite(left) && Number.isFinite(right)) return left - right;
+  return displayValue(a).localeCompare(displayValue(b), undefined, { numeric: true, sensitivity: 'base' });
+}
 
 function csvCell(value: string) {
   if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
@@ -46,6 +55,7 @@ export default function RecordsWindow({
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [query, setQuery] = useState(slice || '');
+  const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
   const [healJobs, setHealJobs] = useState<Array<{ id: string; name: string }>>([]);
   const [healJobId, setHealJobId] = useState('');
   const [healing, setHealing] = useState(false);
@@ -120,9 +130,22 @@ export default function RecordsWindow({
   const columns = useMemo(() => (rows[0] ? Object.keys(rows[0]) : []), [rows]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return rows;
-    return rows.filter((row) => columns.some((column) => displayValue(row[column]).toLowerCase().includes(needle)));
-  }, [rows, columns, query]);
+    let list = needle
+      ? rows.filter((row) => columns.some((column) => displayValue(row[column]).toLowerCase().includes(needle)))
+      : rows;
+    if (!sort) return list;
+    const dir = sort.dir === 'asc' ? 1 : -1;
+    list = [...list].sort((a, b) => compareCells(a[sort.key], b[sort.key]) * dir);
+    return list;
+  }, [rows, columns, query, sort]);
+
+  const toggleSort = (column: string) => {
+    setSort((current) => {
+      if (!current || current.key !== column) return { key: column, dir: 'asc' };
+      if (current.dir === 'asc') return { key: column, dir: 'desc' };
+      return null;
+    });
+  };
 
   const copyShown = async () => {
     const text = [columns.join('\t'), ...shown.map((row) => columns.map((column) => displayValue(row[column])).join('\t'))].join('\n');
@@ -226,11 +249,21 @@ export default function RecordsWindow({
             <table className="w-max min-w-full border-collapse text-[11px] leading-tight">
               <thead className="sticky top-0 z-10">
                 <tr>
-                  {columns.map((column) => (
-                    <th key={column} className="whitespace-nowrap border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-left font-semibold uppercase tracking-wide text-slate-500">
-                      {column}
-                    </th>
-                  ))}
+                  {columns.map((column) => {
+                    const active = sort?.key === column;
+                    return (
+                      <th key={column} className="whitespace-nowrap border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-left font-semibold uppercase tracking-wide text-slate-500">
+                        <button type="button" className="inline-flex items-center gap-1 hover:text-slate-800" onClick={() => toggleSort(column)}>
+                          {column}
+                          {active ? (
+                            sort.dir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />
+                          ) : (
+                            <ArrowUpDown size={11} className="text-slate-300" />
+                          )}
+                        </button>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
