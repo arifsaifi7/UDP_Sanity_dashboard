@@ -530,6 +530,11 @@ CREATE TABLE IF NOT EXISTS sanity_queries (
   try { db.prepare('UPDATE users SET must_change_password = 0').run(); } catch (_) {}
 
   seed();
+  try {
+    ensureSanityTab();
+  } catch (err) {
+    console.error('[store] Sanity tab setup failed:', err.message);
+  }
   pruneRunHistory();
   setTimeout(() => {
     try {
@@ -560,6 +565,155 @@ CREATE TABLE IF NOT EXISTS sanity_queries (
 function saveSync() {
   if (!sqlDb) return;
   fs.writeFileSync(dbFile, Buffer.from(sqlDb.export()));
+}
+
+// ─── "Sanity" dashboard tab ────────────────────────────────────────────────
+// One check per LOB (BLACK, MOBILITY, TELEMEDIA) running the UNBARRING / RESUMPTION
+// status-count alert query. Created once (flag in settings), so deleting or editing
+// them later from Settings → Query Scenarios sticks. The tab is then placed directly
+// below "WF Sitting Transaction" in the category order (also once).
+const SANITY_CATEGORY = 'Sanity';
+
+const SANITY_LOBS = [
+  { lobId: 1, label: 'BLACK', lob: 'BLACK' },
+  { lobId: 4, label: 'MOBILITY', lob: 'Mobility' },
+  { lobId: 3, label: 'TELEMEDIA', lob: 'Telemedia' },
+];
+
+function sanityLobQuery(lobId) {
+  return `SELECT
+    DECODE(b.LOB_ID,
+           1, 'BLACK',
+           3, 'TELEMEDIA',
+           4, 'MOBILITY',
+           'OTHER') AS LOB,
+    a.ACTION_NAME,
+    a.STATUS,
+    COUNT(*) AS TOTAL_COUNT
+FROM UDP_USER.order_details a
+JOIN UDP_USER.DUNNING_profile_details b
+    ON a.DUNNING_PROFILE_ID = b.DUNNING_PROFILE_ID
+WHERE a.START_DATE BETWEEN TRUNC(SYSDATE) AND SYSDATE
+  AND a.ACTION_NAME IN ('UNBARRING', 'RESUMPTION')
+  AND b.LOB_ID = ${Number(lobId)}
+GROUP BY
+    b.LOB_ID,
+    a.ACTION_NAME,
+    a.STATUS
+ORDER BY a.ACTION_NAME, a.STATUS`;
+}
+
+// Alert rules on the TOTAL_COUNT column, picked by the STATUS of each row.
+//   Failed                  -> critical as soon as one order fails
+//   Initiated / Soft Success -> warning once 100 or more pile up
+function sanityTableConfig() {
+  return {
+    theme: 'striped',
+    density: 'compact',
+    fitToWindow: true,
+    showTotalRow: true,
+    totalRowLabel: 'Total',
+    totalColumns: ['TOTAL_COUNT'],
+    columnThresholds: [
+      {
+        columns: ['TOTAL_COUNT'],
+        filterColumn: 'STATUS',
+        filterOperator: 'equals',
+        filterValue: 'Failed',
+        label: 'Failed orders',
+        direction: 'above',
+        critical: 1,
+        criticalOperator: '>=',
+      },
+      {
+        columns: ['TOTAL_COUNT'],
+        filterColumn: 'STATUS',
+        filterOperator: 'in',
+        filterValue: 'Initiated,Soft Success',
+        label: 'Initiated / Soft Success piling up',
+        direction: 'above',
+        warning: 100,
+        warningOperator: '>=',
+      },
+    ],
+  };
+}
+
+function ensureSanityScenarios() {
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('sanity_tab_scenarios_v1');
+  if (done) return;
+  const maxPos = db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM scenarios').get().p || 0;
+  const cols = [
+    'id', 'name', 'category', 'status_row', 'lob', 'description', 'query', 'detail_query',
+    'chart_type', 'refresh_seconds', 'alert_popup_enabled', 'alert_on_warning', 'alert_on_critical',
+    'color', 'enabled', 'position', 'width', 'table_config',
+  ];
+  const insert = db.prepare(
+    `INSERT INTO scenarios (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`
+  );
+  SANITY_LOBS.forEach((entry, index) => {
+    const name = `Sanity Unbarring/Resumption - ${entry.label}`;
+    if (db.prepare('SELECT id FROM scenarios WHERE name = ?').get(name)) return;
+    const sql = sanityLobQuery(entry.lobId);
+    insert.run([
+      uid(),
+      name,
+      SANITY_CATEGORY,
+      'Unbarring / Resumption',
+      entry.lob,
+      `${entry.label}: today's UNBARRING and RESUMPTION orders by status`,
+      sql,
+      sql,
+      'table',
+      300,
+      1,
+      1,
+      1,
+      '#e60023',
+      1,
+      maxPos + index + 1,
+      12,
+      JSON.stringify(sanityTableConfig()),
+    ]);
+  });
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('sanity_tab_scenarios_v1', '1');
+}
+
+function ensureSanityTabOrder() {
+  const done = db.prepare('SELECT value FROM settings WHERE key = ?').get('sanity_tab_order_v1');
+  if (done) return;
+  const names = Array.from(
+    new Set(db.prepare('SELECT category FROM scenarios').all().map((row) => row.category || 'General'))
+  );
+  if (!names.includes(SANITY_CATEGORY)) return;
+  let saved = {};
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'category_order'").get();
+    const parsed = row && row.value ? JSON.parse(row.value) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) saved = parsed;
+  } catch (_) {
+    saved = {};
+  }
+  // Same ordering the dashboard uses: saved rank first, unranked after, then A–Z.
+  const rank = (name) => {
+    const index = Number(saved[name]);
+    return Number.isFinite(index) && index > 0 ? index : 1000;
+  };
+  const ordered = names.filter((name) => name !== SANITY_CATEGORY).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const sitting = ordered.findIndex((name) => /wf\s*sitting/i.test(name));
+  if (sitting < 0) return; // WF Sitting Transaction not there yet; try again on the next start
+  ordered.splice(sitting + 1, 0, SANITY_CATEGORY);
+  const next = {};
+  ordered.forEach((name, index) => {
+    next[name] = Math.min(999, index + 1);
+  });
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('category_order', JSON.stringify(next));
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('sanity_tab_order_v1', '1');
+}
+
+function ensureSanityTab() {
+  ensureSanityScenarios();
+  ensureSanityTabOrder();
 }
 
 function pruneRunHistory() {
