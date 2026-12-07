@@ -10,7 +10,7 @@ import { StatusLegend, StatusSegmentBar, statusSegments, useInitiatedBlink } fro
 
 export type HealthBand = 'healthy' | 'warning' | 'critical' | 'ungraded';
 
-const BAND_LABEL: Record<HealthBand, string> = {
+export const BAND_LABEL: Record<HealthBand, string> = {
   healthy: 'Healthy',
   warning: 'Warning',
   critical: 'Critical',
@@ -24,7 +24,7 @@ const BAND_COLOR: Record<HealthBand, string> = {
   ungraded: '#94a3b8',
 };
 
-const BAND_BADGE: Record<HealthBand, string> = {
+export const BAND_BADGE: Record<HealthBand, string> = {
   healthy: 'border-emerald-200 bg-emerald-50 text-emerald-700',
   warning: 'border-amber-200 bg-amber-50 text-amber-800',
   critical: 'border-rose-200 bg-rose-50 text-rose-700',

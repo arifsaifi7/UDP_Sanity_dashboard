@@ -6,6 +6,7 @@ import api, { requestError } from '../lib/api';
 import LoadNotice from '../components/LoadNotice';
 import type { Scenario } from '../lib/types';
 import Widget from '../components/Widget';
+import SanityBoard from '../components/SanityBoard';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
@@ -742,7 +743,11 @@ export default function Dashboard() {
           </div>
         ) : (
           <div className="space-y-4">
-            <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+            {category.trim().toLowerCase() === 'sanity' ? (
+              <SanityBoard scenarios={filtered} connectionId={active?.id} />
+            ) : (
+              <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+            )}
           </div>
         )}
       </section>

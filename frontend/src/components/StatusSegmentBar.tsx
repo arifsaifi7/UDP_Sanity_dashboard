@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Scenario } from '../lib/types';
 
 /**
- * Sanity health distribution: one continuous rounded bar per check, split into
+ * Sanity health distribution: one continuous rounded capsule per check, split into
  * COMPLETED | Soft Success | Failed | Initiated, each segment as wide as its count.
  *
  * The counts come straight from the check's own query result. The query returns one
@@ -32,6 +32,14 @@ const STATUS_DEFS: Array<{ key: StatusKey; label: string; columns: string[]; col
   { key: 'failed', label: 'Failed', columns: ['FAILED'], color: '#EF4444', textColor: '#FFFFFF' },
   { key: 'initiated', label: 'Initiated', columns: ['INITIATED'], color: '#FACC15', textColor: '#000000' },
 ];
+
+// Darker shade of each status colour, used for the small labels printed outside the bar.
+const OUTSIDE_COLOR: Record<StatusKey, string> = {
+  completed: '#047857',
+  softSuccess: '#047857',
+  failed: '#B91C1C',
+  initiated: '#A16207',
+};
 
 function readColumn(row: Record<string, unknown>, names: string[]): unknown {
   const keys = Object.keys(row);
@@ -63,7 +71,7 @@ export function statusSegments(scenario: Scenario): StatusSegments | null {
   return { parts, total, initiated };
 }
 
-function format(value: number) {
+export function formatCount(value: number) {
   return value.toLocaleString('en-IN');
 }
 
@@ -102,6 +110,7 @@ export function useInitiatedBlink(scenarios: Scenario[]): Set<string> {
   return blinking;
 }
 
+/** Kept for callers that still show a legend row; the Sanity board itself does not use it. */
 export function StatusLegend() {
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-slate-100 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -125,50 +134,49 @@ export function StatusSegmentBar({
   onOpen: (label: string) => void;
 }) {
   const { parts, total } = data;
+  const title = parts.map((part) => `${part.label} ${formatCount(part.value)}`).join(' · ');
   const visible = parts.filter((part) => part.value > 0);
-  const title = parts.map((part) => `${part.label} ${format(part.value)}`).join(' · ');
+  // A segment shows its number inside only when it is wide enough to hold it.
+  const fits = (part: StatusPart) => part.value > 0 && part.value / total >= 0.03 + 0.016 * formatCount(part.value).length;
+  // Everything else (tiny or zero) is printed just below the bar so no count is ever hidden.
+  const outside = total === 0 ? [] : parts.filter((part) => !fits(part));
+  const blinkClass = (part: StatusPart) => (part.key === 'initiated' && blink ? 'animate-countBlink' : '');
+
   return (
-    <div className="min-w-0">
-      <div className="flex h-[34px] w-full overflow-hidden rounded-full bg-slate-100" title={title}>
+    <div className="relative min-w-0" title={title}>
+      <div className="flex h-7 w-full overflow-hidden rounded-full bg-slate-200">
         {total === 0 ? (
-          <div className="flex flex-1 items-center justify-center text-xs font-bold text-slate-400">0</div>
+          <div className="flex flex-1 items-center justify-center text-sm font-bold text-slate-500">0</div>
         ) : (
-          visible.map((part, index) => {
-            const text = format(part.value);
-            // Show the number inside only when the segment is wide enough to hold it.
-            const fits = part.value / total >= 0.03 + 0.016 * text.length;
-            return (
-              <button
-                key={part.key}
-                type="button"
-                title={`${part.label}: ${text}`}
-                className="flex items-center justify-center text-xs font-bold leading-none"
-                style={{
-                  flex: `${part.value} 1 0%`,
-                  minWidth: 6,
-                  background: part.color,
-                  color: part.textColor,
-                  borderLeft: index > 0 ? '2px solid #FFFFFF' : undefined,
-                }}
-                onClick={() => onOpen(part.label)}
-              >
-                {fits ? <span className={part.key === 'initiated' && blink ? 'animate-countBlink' : ''}>{text}</span> : null}
-              </button>
-            );
-          })
+          visible.map((part, index) => (
+            <button
+              key={part.key}
+              type="button"
+              title={`${part.label}: ${formatCount(part.value)}`}
+              className="flex items-center justify-center text-[15px] font-bold leading-none"
+              style={{
+                flex: `${part.value} 1 0%`,
+                minWidth: 6,
+                background: part.color,
+                color: part.textColor,
+                borderLeft: index > 0 ? '2px solid #FFFFFF' : undefined,
+              }}
+              onClick={() => onOpen(part.label)}
+            >
+              {fits(part) ? <span className={blinkClass(part)}>{formatCount(part.value)}</span> : null}
+            </button>
+          ))
         )}
       </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-slate-500">
-        {parts.map((part) => (
-          <span key={part.key} className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full" style={{ background: part.color }} />
-            {part.label}
-            <span className={`font-bold text-slate-800 ${part.key === 'initiated' && blink ? 'animate-countBlink' : ''}`}>
-              {format(part.value)}
+      {outside.length ? (
+        <div className="absolute right-0 top-full mt-0.5 flex gap-2 whitespace-nowrap text-[10.5px] font-semibold leading-none">
+          {outside.map((part) => (
+            <span key={part.key} style={{ color: OUTSIDE_COLOR[part.key] }} className={blinkClass(part)}>
+              {part.label} {formatCount(part.value)}
             </span>
-          </span>
-        ))}
-      </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
