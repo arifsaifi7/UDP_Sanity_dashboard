@@ -1,0 +1,801 @@
+const dns = require('dns');
+const https = require('https');
+const { spawn } = require('child_process');
+const { db } = require('../db/store');
+const { publicStatus, messageVars, fill, cleanWebhookUrl, mailerPayload } = require('./emailAlert');
+const { recordAlert, updateAlert } = require('./alertHistory');
+
+function wantsWebhook(level, scenario) {
+  if (level === 'critical' && scenario.webhook_on_critical) return true;
+  if (level === 'warning' && scenario.webhook_on_warning) return true;
+  return false;
+}
+
+function plainTable(rows) {
+  if (!rows || !rows.length) return '';
+  const headers = Object.keys(rows[0]).slice(0, 6);
+  const lines = [headers.join(' | ')];
+  rows.slice(0, 10).forEach((row) => {
+    lines.push(headers.map((name) => String(row[name] == null ? '' : row[name])).join(' | '));
+  });
+  if (rows.length > 10) lines.push(`… ${rows.length - 10} more rows`);
+  return lines.join('\n');
+}
+
+function cardBody(title, text, rows, level) {
+  const blocks = [
+    {
+      type: 'TextBlock',
+      text: title || 'UDP Sanity alert',
+      weight: 'Bolder',
+      size: 'Medium',
+      wrap: true,
+      color: level === 'critical' ? 'Attention' : 'Warning',
+    },
+  ];
+  if (text) blocks.push({ type: 'TextBlock', text, wrap: true });
+  const table = plainTable(rows);
+  if (table) {
+    blocks.push({
+      type: 'TextBlock',
+      text: table,
+      wrap: true,
+      fontType: 'Monospace',
+      size: 'Small',
+    });
+  }
+  return {
+    type: 'message',
+    attachments: [
+      {
+        contentType: 'application/vnd.microsoft.card.adaptive',
+        contentUrl: null,
+        content: {
+          $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+          type: 'AdaptiveCard',
+          version: '1.4',
+          body: blocks,
+        },
+      },
+    ],
+  };
+}
+
+function within(ms, work) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('dns timeout')), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function systemLookup(hostname) {
+  return within(
+    2500,
+    new Promise((resolve, reject) => {
+      dns.lookup(hostname, { family: 4 }, (err, address) => {
+        if (err || !address) reject(err || new Error('no address'));
+        else resolve(address);
+      });
+    })
+  );
+}
+
+function resolve4(hostname, servers) {
+  return within(
+    3000,
+    new Promise((resolve, reject) => {
+      const resolver = new dns.Resolver();
+      if (servers) resolver.setServers(servers);
+      resolver.resolve4(hostname, (err, addresses) => {
+        if (err || !addresses || !addresses.length) reject(err || new Error('no address'));
+        else resolve(addresses[0]);
+      });
+    })
+  );
+}
+
+function httpsJson(ip, servername, path) {
+  return within(
+    8000,
+    new Promise((resolve, reject) => {
+      const req = https.request(
+        {
+          host: ip,
+          servername,
+          port: 443,
+          path,
+          method: 'GET',
+          headers: { Host: servername, Accept: 'application/dns-json' },
+          timeout: 8000,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => {
+            try {
+              resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            } catch (err) {
+              reject(err);
+            }
+          });
+        }
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('dns timeout'));
+      });
+      req.on('error', reject);
+      req.end();
+    })
+  );
+}
+
+function addressFromDnsJson(json) {
+  const answers = [].concat((json && json.Answer) || []);
+  const match = answers.find((row) => Number(row.type) === 1 && /^\d+\.\d+\.\d+\.\d+$/.test(String(row.data || '')));
+  if (!match) throw new Error('no address');
+  return match.data;
+}
+
+function dohLookup(hostname) {
+  const name = encodeURIComponent(hostname);
+  const tries = [
+    ['8.8.8.8', 'dns.google', `/resolve?name=${name}&type=A`],
+    ['1.1.1.1', 'cloudflare-dns.com', `/dns-query?name=${name}&type=A`],
+  ];
+  let chain = Promise.reject(new Error('no address'));
+  tries.forEach(([ip, servername, path]) => {
+    chain = chain.catch(() => httpsJson(ip, servername, path).then(addressFromDnsJson));
+  });
+  return chain;
+}
+
+const hintedIps = new Map();
+
+function publicIpv4(value) {
+  const ip = String(value || '').trim();
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) return '';
+  const parts = ip.split('.').map((part) => Number(part));
+  if (parts.some((part) => part > 255)) return '';
+  const a = parts[0];
+  const b = parts[1];
+  if (a === 0 || a === 10 || a === 127) return '';
+  if (a === 169 && b === 254) return '';
+  if (a === 172 && b >= 16 && b <= 31) return '';
+  if (a === 192 && b === 168) return '';
+  if (a >= 224) return '';
+  return ip;
+}
+
+function rememberedIp(hostname) {
+  const row = hintedIps.get(hostname);
+  if (!row || row.expires < Date.now()) return '';
+  return row.ip;
+}
+
+const gatewayFallback = {
+  'default62b68197d09d449c8371cb98bba2b4.01.environment.api.powerplatform.com': '4.213.80.132',
+};
+
+function lookupHost(hostname, hintedIp) {
+  const hinted = publicIpv4(hintedIp);
+  if (hinted) {
+    hintedIps.set(hostname, { ip: hinted, expires: Date.now() + 120000 });
+    return Promise.resolve(hinted);
+  }
+  return systemLookup(hostname)
+    .catch(() => resolve4(hostname, ['8.8.8.8', '1.1.1.1']))
+    .catch(() => dohLookup(hostname))
+    .catch(() => {
+      const cached = rememberedIp(hostname) || gatewayFallback[String(hostname || '').toLowerCase()] || '';
+      if (cached) return cached;
+      throw new Error('no address');
+    });
+}
+
+function proxyFromEnv() {
+  return (
+    process.env.https_proxy ||
+    process.env.HTTPS_PROXY ||
+    process.env.http_proxy ||
+    process.env.HTTP_PROXY ||
+    ''
+  );
+}
+
+function runCurl(url, body, hostname, resolveArg) {
+  const args = [
+    '--silent',
+    '--show-error',
+    '--ipv4',
+    '--max-time', '20',
+    '--connect-timeout', '12',
+    '-X', 'POST',
+    '-H', 'Content-Type: application/json',
+    '--data-binary', '@-',
+    '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
+    '-w', '%{http_code}',
+  ];
+  if (resolveArg) args.push('--resolve', resolveArg);
+  args.push('--url', url);
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('curl', args, { windowsHide: true });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    let out = '';
+    let errText = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      const error = new Error('The dashboard server could not open a connection to Teams. Outbound HTTPS from this server is blocked.');
+      error.blocked = true;
+      reject(error);
+    }, 25000);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      if (error && error.code === 'ENOENT') {
+        const missing = new Error('no curl');
+        missing.code = 'ENOENT';
+        reject(missing);
+        return;
+      }
+      reject(error);
+    });
+    child.stdout.on('data', (chunk) => {
+      if (out.length < 20) out += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      if (errText.length < 400) errText += chunk;
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const status = Number(String(out).trim());
+      if (status >= 200 && status < 300) {
+        resolve({ status });
+        return;
+      }
+      const detail = errText.replace(url, 'the Teams address');
+      if (status === 401 || status === 403) {
+        const error = new Error(`Teams rejected this webhook (HTTP ${status}). Open the flow, set Who can trigger the flow to Anyone, save, then use Copy webhook link and paste that full address.`);
+        error.status = status;
+        reject(error);
+        return;
+      }
+      if (!status || /timed out|Timeout|Resolving timed out|Connection timed out|exit code 28/i.test(detail)) {
+        const error = new Error('The dashboard server could not open a connection to Teams. Outbound HTTPS from this server is blocked.');
+        error.blocked = true;
+        reject(error);
+        return;
+      }
+      if (/Could not resolve host|Could not resolve/i.test(detail)) {
+        const error = new Error(`The dashboard server cannot resolve ${hostname}.`);
+        error.blocked = true;
+        reject(error);
+        return;
+      }
+      const error = new Error(status ? `Teams webhook returned HTTP ${status}` : detail || 'Teams webhook failed');
+      if (status) error.status = status;
+      reject(error);
+    });
+    if (child.stdin) {
+      child.stdin.write(body);
+      child.stdin.end();
+    }
+  });
+}
+
+function postViaCurl(url, body) {
+  const parsed = new URL(url);
+  const hostname = parsed.hostname;
+  const fallback = gatewayFallback[hostname.toLowerCase()] || '';
+  const pinned = !proxyFromEnv() && fallback ? `${hostname}:443:${fallback}` : '';
+  return runCurl(url, body, hostname, '').catch((err) => {
+    if (!err || err.code === 'ENOENT' || err.status || !pinned) throw err;
+    return runCurl(url, body, hostname, pinned);
+  });
+}
+
+function postWebhook(url, payload, options) {
+  const clean = cleanWebhookUrl(url);
+  const body = JSON.stringify(payload);
+  return postViaCurl(clean, body).catch((err) => {
+    if (!err || err.code !== 'ENOENT') throw err;
+    return postViaNode(clean, body, options);
+  });
+}
+
+function postViaNode(url, body, options) {
+  const parsed = new URL(cleanWebhookUrl(url));
+  const hostname = parsed.hostname;
+  const port = Number(parsed.port) || 443;
+  const path = `${parsed.pathname}${parsed.search}`;
+  return lookupHost(hostname, options && options.ip).then(
+    (ip) =>
+      new Promise((resolve, reject) => {
+        const req = https.request(
+          {
+            host: ip,
+            servername: hostname,
+            port,
+            path,
+            method: 'POST',
+            family: 4,
+            headers: {
+              Host: hostname,
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(body),
+            },
+            timeout: 20000,
+          },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const status = res.statusCode || 0;
+          if (status >= 200 && status < 300) {
+            resolve({ status });
+            return;
+          }
+          if (status === 401 || status === 403) {
+            reject(new Error(`Teams rejected this webhook (HTTP ${status}). Open the flow, set Who can trigger the flow to Anyone, save, then use Copy webhook link and paste that full address.`));
+            return;
+          }
+          reject(new Error(`Teams webhook returned HTTP ${status}`));
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Teams webhook timed out'));
+    });
+        req.on('error', (err) => {
+          const message = String(err && err.message ? err.message : err);
+          if (/ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH/.test(message)) {
+            reject(new Error(`The dashboard server cannot reach ${hostname}. Outbound HTTPS to Teams is blocked on this machine.`));
+            return;
+          }
+          reject(new Error(message || 'Teams webhook failed'));
+        });
+        req.write(body);
+        req.end();
+      }),
+    () => {
+      throw new Error(`The dashboard server cannot resolve ${hostname}.`);
+    }
+  );
+}
+
+async function deliverWebhook(cfg, scenario, rows, level, pageUrl, options) {
+  if (!cfg.webhookConfigured) throw new Error('Paste the Teams webhook URL in Settings → Email');
+  const vars = messageVars(scenario, rows, level, pageUrl);
+  const title = fill(scenario.webhook_subject || scenario.email_subject || cfg.subject, vars);
+  const text = fill(scenario.webhook_body || scenario.email_body || cfg.body, vars);
+  await postWebhook(cfg.webhookUrl, cardBody(title, text, rows, level), options);
+  return { sent: true, chat: cfg.webhookChat || '' };
+}
+
+async function maybeNotifyWebhook(scenario, rows, pageUrl) {
+  const { evaluateScenarioThresholdLevel } = require('./thresholdLevel');
+  const level = evaluateScenarioThresholdLevel(scenario, rows);
+  if (!wantsWebhook(level, scenario)) return null;
+  const cfg = publicStatus();
+  if (!cfg.webhookConfigured) return null;
+  const last = scenario.webhook_last_sent_at ? Date.parse(scenario.webhook_last_sent_at) : 0;
+  if (last && Date.now() - last < cfg.repeatSeconds * 1000) return { skipped: 'cooldown', level };
+  const vars = messageVars(scenario, rows, level, pageUrl);
+  const title = fill(scenario.webhook_subject || scenario.email_subject || cfg.subject, vars);
+  const text = fill(scenario.webhook_body || scenario.email_body || cfg.body, vars);
+  const card = cardBody(title, text, rows, level);
+  const payload = mailerPayload(cfg, scenario, rows, level, pageUrl);
+  payload.subject = title;
+  payload.body_template = text;
+  payload.value = vars.value;
+  payload.card = card;
+  const alertId = recordAlert({
+    scenarioId: scenario.id,
+    scenarioName: scenario.name,
+    category: scenario.category,
+    level,
+    channel: 'webhook',
+    status: 'queued',
+    subject: title,
+    body: text,
+    recipients: cfg.webhookChat || 'Teams',
+    detail: 'Queued. The dashboard server will post this to Teams.',
+    value: vars.value,
+    payload,
+  });
+  queueOutbox(alertId, card);
+  db.prepare('UPDATE scenarios SET webhook_last_sent_at = ? WHERE id = ?').run(new Date().toISOString(), scenario.id);
+  console.log(`[teams] ${scenario.name}: queued ${level} for server send`);
+  setImmediate(() => {
+    pumpQueued().catch((err) => console.log(`[teams] pump error: ${safeDetail(err)}`));
+  });
+  return { level, queued: true, chat: cfg.webhookChat || '' };
+}
+
+async function sendTest(options) {
+  const cfg = publicStatus();
+  const scenario = {
+    name: 'Sample query',
+    threshold_warning: 100,
+    threshold_critical: 200,
+    threshold_direction: 'above',
+    unit: '',
+    email_subject: cfg.subject,
+    email_body: cfg.body,
+  };
+  return deliverWebhook(cfg, scenario, [{ VALUE: 120 }], 'warning', '', options || {});
+}
+
+const JOB_KEY = 'webhook_test_job';
+
+function loadJob() {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(JOB_KEY);
+  if (!row || !row.value) return null;
+  try {
+    return JSON.parse(row.value);
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveJob(job) {
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(JOB_KEY, JSON.stringify(job));
+}
+
+function publicJob(job) {
+  if (!job) return { state: 'idle', httpStatus: null, message: '', chat: '', updatedAt: '' };
+  const age = Date.now() - Date.parse(job.updatedAt || job.requestedAt || 0);
+  const waiting = job.state === 'queued' || job.state === 'sending';
+  if (waiting && Number.isFinite(age) && age > 90000) {
+    return {
+      state: 'failed',
+      httpStatus: null,
+      message: 'The background sender on this PC did not pick up the test.',
+      chat: job.chat || '',
+      updatedAt: job.updatedAt || '',
+    };
+  }
+  return {
+    state: job.state || 'idle',
+    httpStatus: job.httpStatus || null,
+    message: job.message || '',
+    chat: job.chat || '',
+    updatedAt: job.updatedAt || '',
+  };
+}
+
+function clickTime(iso) {
+  const parsed = iso ? new Date(iso) : new Date();
+  const value = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  return value.toLocaleString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).replace(',', '');
+}
+
+function testCard(cfg, when) {
+  return {
+    type: 'message',
+    text: 'UDP Sanity test',
+    attachments: [
+      {
+        contentType: 'application/vnd.microsoft.card.adaptive',
+        content: {
+          $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+          type: 'AdaptiveCard',
+          version: '1.4',
+          body: [
+            { type: 'TextBlock', text: 'UDP Sanity test', weight: 'Bolder', wrap: true },
+            { type: 'TextBlock', text: `Clicked at ${when || clickTime()}. The background sender posted this.`, wrap: true },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+function queueWebhookTest() {
+  const cfg = publicStatus();
+  if (!cfg.webhookConfigured) throw new Error('Paste the Teams webhook URL first');
+  const now = new Date().toISOString();
+  const job = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    state: 'queued',
+    httpStatus: null,
+    message: `Queued at ${clickTime(now)}. The background sender on this PC will post it.`,
+    chat: cfg.webhookChat || '',
+    requestedAt: now,
+    updatedAt: now,
+  };
+  saveJob(job);
+  console.log('[teams-test] queued for the background sender');
+  return publicJob(job);
+}
+
+function queueOutbox(alertId, card) {
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE webhook_outbox SET state = 'failed', detail = 'Replaced by a newer send.', updated_at = ?
+     WHERE alert_id = ? AND state IN ('queued', 'sending')`
+  ).run(now, alertId);
+  db.prepare(
+    `INSERT INTO webhook_outbox (id, alert_id, card, state, detail, created_at, updated_at)
+     VALUES (?, ?, ?, 'queued', '', ?, ?)`
+  ).run(id, alertId, JSON.stringify(card), now, now);
+  return id;
+}
+
+function claimOutbox() {
+  const stale = new Date(Date.now() - 60000).toISOString();
+  const row = db.prepare(
+    `SELECT * FROM webhook_outbox
+     WHERE state = 'queued' OR (state = 'sending' AND updated_at < ?)
+     ORDER BY created_at ASC LIMIT 1`
+  ).get(stale);
+  if (!row) return null;
+  const cfg = publicStatus();
+  const now = new Date().toISOString();
+  if (!cfg.webhookConfigured) {
+    db.prepare(`UPDATE webhook_outbox SET state = 'failed', detail = ?, updated_at = ? WHERE id = ?`).run(
+      'Paste the Teams webhook URL first',
+      now,
+      row.id
+    );
+    updateAlert(row.alert_id, 'failed', 'Paste the Teams webhook URL first');
+    return null;
+  }
+  let card = {};
+  try {
+    card = JSON.parse(row.card || '{}');
+  } catch (_) {
+    card = {};
+  }
+  db.prepare(`UPDATE webhook_outbox SET state = 'sending', updated_at = ? WHERE id = ?`).run(now, row.id);
+  updateAlert(row.alert_id, 'sending', 'Sending in the background from this PC.');
+  return { id: row.id, url: cfg.webhookUrl, body: card };
+}
+
+function finishOutbox(body) {
+  if (!body || !body.id) return false;
+  const row = db.prepare('SELECT * FROM webhook_outbox WHERE id = ?').get(body.id);
+  if (!row) return false;
+  const status = Number(body.status) || 0;
+  const ok = !!body.ok && status >= 200 && status < 300;
+  const detail = ok
+    ? `Teams accepted the alert (HTTP ${status}).`
+    : String(body.error || (status ? `Teams returned HTTP ${status}` : 'The background sender could not reach Teams'))
+        .replace(/https:\/\/\S+/gi, 'the Teams address')
+        .replace(/sig=[^&\s]+/gi, 'sig=[redacted]')
+        .slice(0, 300);
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE webhook_outbox SET state = ?, detail = ?, updated_at = ? WHERE id = ?`).run(
+    ok ? 'sent' : 'failed',
+    detail,
+    now,
+    row.id
+  );
+  updateAlert(row.alert_id, ok ? 'sent' : 'failed', detail);
+  console.log(`[teams] background alert ${ok ? 'sent' : 'failed'}${status ? ` HTTP ${status}` : ''}`);
+  return true;
+}
+
+function retryAlertDelivery(row) {
+  const cfg = publicStatus();
+  if (!cfg.webhookConfigured) throw new Error('Paste the Teams webhook URL in Settings → Email');
+  let saved = {};
+  try {
+    saved = row.payload ? JSON.parse(row.payload) : {};
+  } catch (_) {
+    saved = {};
+  }
+  const scenario = row.scenario_id
+    ? db.prepare('SELECT * FROM scenarios WHERE id = ?').get(row.scenario_id)
+    : null;
+  let card = saved.card;
+  if (scenario) {
+    const levelName = String(row.level || '').toLowerCase();
+    const vars = {
+      query: scenario.name || row.scenario_name || '',
+      name: scenario.name || row.scenario_name || '',
+      level: String(row.level || '').toUpperCase(),
+      severity: levelName === 'critical' ? 'critical' : levelName === 'warning' ? 'medium' : 'low',
+      value: row.value || saved.value || '',
+      unit: scenario.unit ? ` ${scenario.unit}` : '',
+      warning: scenario.threshold_warning == null ? '' : String(scenario.threshold_warning),
+      critical: scenario.threshold_critical == null ? '' : String(scenario.threshold_critical),
+      direction: scenario.threshold_direction === 'below' ? 'below' : 'above',
+      summary: '',
+      url: '',
+      count: '',
+      timestamp: new Date().toLocaleString('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).replace(',', ''),
+    };
+    vars.date = vars.timestamp;
+    const title = fill(scenario.webhook_subject || scenario.email_subject || cfg.subject, vars);
+    const text = fill(scenario.webhook_body || scenario.email_body || cfg.body, vars);
+    card = cardBody(title, text, null, row.level);
+  }
+  if (!card) {
+    card = cardBody(
+      saved.subject || row.subject || 'UDP Sanity alert',
+      saved.body_template || row.body || '',
+      null,
+      row.level
+    );
+  }
+  updateAlert(row.id, 'queued', 'Queued again. The dashboard server will post this template.');
+  queueOutbox(row.id, card);
+  setImmediate(() => {
+    pumpQueued().catch((err) => console.log(`[teams] pump error: ${safeDetail(err)}`));
+  });
+  return { ok: true, state: 'queued' };
+}
+
+function claimWebhookTest() {
+  const alert = claimOutbox();
+  if (alert && alert.id) return alert;
+  const job = loadJob();
+  if (!job || (job.state !== 'queued' && job.state !== 'sending')) return { empty: true };
+  if (job.state === 'sending' && Date.now() - Date.parse(job.updatedAt || 0) < 20000) return { empty: true };
+  const cfg = publicStatus();
+  if (!cfg.webhookConfigured) {
+    job.state = 'failed';
+    job.message = 'Paste the Teams webhook URL first';
+    job.updatedAt = new Date().toISOString();
+    saveJob(job);
+    return { empty: true };
+  }
+  job.state = 'sending';
+  job.message = 'Sending in the background from this PC.';
+  job.updatedAt = new Date().toISOString();
+  saveJob(job);
+  return { id: job.id, url: cfg.webhookUrl, body: testCard(cfg, clickTime(job.requestedAt)) };
+}
+
+function finishWebhookTest(body) {
+  if (finishOutbox(body)) return { ok: true };
+  const job = loadJob();
+  if (!job || !body || body.id !== job.id) return publicJob(job);
+  const status = Number(body.status) || 0;
+  const ok = !!body.ok && status >= 200 && status < 300;
+  job.httpStatus = status || null;
+  job.updatedAt = new Date().toISOString();
+  if (ok) {
+    job.state = 'accepted';
+    job.message = `Teams accepted the test (HTTP ${status}).${job.chat ? ` Check ${job.chat}.` : ' Check the chat.'}`;
+  } else if (status === 401 || status === 403) {
+    job.state = 'rejected';
+    job.message = `Teams rejected the webhook (HTTP ${status}). Set Who can trigger the flow to Anyone, then paste the address from Copy webhook link.`;
+  } else {
+    job.state = 'failed';
+    job.message = String(body.error || (status ? `Teams returned HTTP ${status}` : 'The background sender could not reach Teams'))
+      .replace(/https:\/\/\S+/gi, 'the Teams address')
+      .replace(/sig=[^&\s]+/gi, 'sig=[redacted]')
+      .slice(0, 300);
+  }
+  saveJob(job);
+  console.log(`[teams-test] ${job.state}${status ? ` HTTP ${status}` : ''}`);
+  return publicJob(job);
+}
+
+function safeDetail(err) {
+  return String(err && err.message ? err.message : err || 'Teams post failed')
+    .replace(/https:\/\/\S+/gi, 'the Teams address')
+    .replace(/sig=[^&\s]+/gi, 'sig=[redacted]')
+    .slice(0, 300);
+}
+
+function takeServerJob() {
+  const retryAfter = new Date(Date.now() - 45000).toISOString();
+  const staleSend = new Date(Date.now() - 60000).toISOString();
+  const row = db.prepare(
+    `SELECT * FROM webhook_outbox
+     WHERE (state = 'queued' AND (detail = '' OR detail IS NULL OR updated_at < ?))
+        OR (state = 'sending' AND updated_at < ?)
+     ORDER BY created_at ASC LIMIT 1`
+  ).get(retryAfter, staleSend);
+  const cfg = publicStatus();
+  if (row) {
+    const now = new Date().toISOString();
+    if (!cfg.webhookConfigured) {
+      db.prepare(`UPDATE webhook_outbox SET state = 'failed', detail = ?, updated_at = ? WHERE id = ?`).run(
+        'Paste the Teams webhook URL first',
+        now,
+        row.id
+      );
+      updateAlert(row.alert_id, 'failed', 'Paste the Teams webhook URL first');
+      return null;
+    }
+    let card = {};
+    try {
+      card = JSON.parse(row.card || '{}');
+    } catch (_) {
+      card = {};
+    }
+    db.prepare(`UPDATE webhook_outbox SET state = 'sending', updated_at = ? WHERE id = ?`).run(now, row.id);
+    updateAlert(row.alert_id, 'sending', 'Sending from the dashboard server.');
+    return { kind: 'alert', id: row.id, alertId: row.alert_id, url: cfg.webhookUrl, body: card };
+  }
+  return null;
+}
+
+let pumping = false;
+
+async function pumpQueued() {
+  if (pumping) return;
+  pumping = true;
+  try {
+    const job = takeServerJob();
+    if (!job) return;
+    try {
+      const result = await postWebhook(job.url, job.body);
+      const done = { id: job.id, ok: true, status: result.status };
+      if (job.kind === 'test') finishWebhookTest(done);
+      else finishOutbox(done);
+    } catch (err) {
+      const message = safeDetail(err);
+      const stillOurs = db.prepare('SELECT state FROM webhook_outbox WHERE id = ?').get(job.id);
+      if (job.kind === 'alert' && (!stillOurs || stillOurs.state !== 'sending')) return;
+      const rejected = /HTTP 401|HTTP 403/.test(message);
+      const status = message.includes('403') ? 403 : message.includes('401') ? 401 : 0;
+      if (job.kind === 'test' || rejected) {
+        const done = { id: job.id, ok: false, status, error: message };
+        if (job.kind === 'test') finishWebhookTest(done);
+        else finishOutbox(done);
+        return;
+      }
+      const now = new Date().toISOString();
+      db.prepare(`UPDATE webhook_outbox SET state = 'queued', detail = ?, updated_at = ? WHERE id = ?`).run(
+        message,
+        now,
+        job.id
+      );
+      updateAlert(job.alertId, 'queued', message);
+      console.log(`[teams] server post failed, retrying shortly: ${message}`);
+    }
+  } catch (err) {
+    console.log(`[teams] pump error: ${safeDetail(err)}`);
+  } finally {
+    pumping = false;
+  }
+}
+
+module.exports = {
+  maybeNotifyWebhook,
+  sendTest,
+  queueWebhookTest,
+  claimWebhookTest,
+  finishWebhookTest,
+  retryAlertDelivery,
+  publicJob,
+  loadJob,
+  pumpQueued,
+};

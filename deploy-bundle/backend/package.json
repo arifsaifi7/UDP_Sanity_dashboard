@@ -1,0 +1,24 @@
+{
+  "name": "udp-sanity-dashboard-backend",
+  "version": "1.0.0",
+  "description": "Backend API for UDP Sanity Dashboard - Oracle DB connections, scenario management, and query execution",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
+    "jsonwebtoken": "^9.0.2",
+    "oracledb": "^6.6.0",
+    "pptxgenjs": "^3.12.0",
+    "sql.js": "^1.14.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.7"
+  }
+}
