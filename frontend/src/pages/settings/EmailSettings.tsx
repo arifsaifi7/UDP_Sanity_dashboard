@@ -86,9 +86,10 @@ export default function EmailSettings() {
     try {
       const saved = await api.put<EmailStatus>('/email/config', form);
       setForm({ ...empty, ...saved.data });
-      const queued = await api.post<WebhookTestStatus>('/email/webhook-test');
+      const queued = await api.post<WebhookTestStatus>('/email/webhook-test', undefined, { timeout: 70000 });
       setTestStatus(queued.data);
-      toast.success(queued.data.message || 'The background sender on this PC will post this test.');
+      if (queued.data.state === 'accepted') toast.success(queued.data.message || 'Teams accepted the test.');
+      else toast.error(queued.data.message || 'Teams did not accept the card.');
     } catch (e: any) {
       toast.error(e?.response?.data?.error || e?.message || 'Webhook test failed');
     } finally {
@@ -198,9 +199,8 @@ export default function EmailSettings() {
         <p className="text-xs text-slate-500 leading-relaxed">
           In the Teams chat, open Workflows and choose “Send webhook alerts to a chat”.
           Use Copy webhook link so the whole address is copied, including sig= at the end.
-          In the flow trigger, set Who can trigger the flow to Anyone. Send test to the chat
-          hands the test to the background sender on this PC. The page does not connect to
-          a program on this PC. The card shows the click time.
+          In the flow trigger, set Who can trigger the flow to Anyone. Send test posts the
+          card from the dashboard server. The card shows the click time.
         </p>
         <div className="text-sm">
           {form.webhookConfigured ? (

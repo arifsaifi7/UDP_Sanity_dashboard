@@ -73,9 +73,9 @@ router.post('/test', requireArea('settings'), async (req, res) => {
   }
 });
 
-router.post('/webhook-test', requireArea('settings'), (req, res) => {
+router.post('/webhook-test', requireArea('settings'), async (req, res) => {
   try {
-    res.json(teamsWebhook.queueWebhookTest());
+    res.json(await teamsWebhook.queueWebhookTest());
   } catch (e) {
     res.status(400).json({ error: e.message || 'Webhook test failed' });
   }

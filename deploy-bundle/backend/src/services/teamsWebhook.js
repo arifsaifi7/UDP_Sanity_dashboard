@@ -1,5 +1,7 @@
 const dns = require('dns');
+const fs = require('fs');
 const https = require('https');
+const path = require('path');
 const { spawn } = require('child_process');
 const { db } = require('../db/store');
 const { publicStatus, messageVars, fill, cleanWebhookUrl, mailerPayload } = require('./emailAlert');
@@ -218,14 +220,25 @@ function lookupHost(hostname, hintedIp) {
     });
 }
 
+function proxyFromFile() {
+  try {
+    const text = fs.readFileSync(path.join(__dirname, '..', '..', 'data', 'teams-proxy'), 'utf8');
+    const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !part.startsWith('#'));
+    return line || '';
+  } catch (_) {
+    return '';
+  }
+}
+
 function proxyFromEnv() {
-  return (
+  const fromEnv = String(
     process.env.https_proxy ||
     process.env.HTTPS_PROXY ||
     process.env.http_proxy ||
     process.env.HTTP_PROXY ||
     ''
-  );
+  ).trim();
+  return fromEnv || proxyFromFile();
 }
 
 function runCurl(url, body, hostname, route) {
@@ -242,7 +255,7 @@ function runCurl(url, body, hostname, route) {
     '-w', '%{http_code}',
   ];
   if (route && route.proxy) args.push('-x', route.proxy);
-  else args.push('--noproxy', '*');
+  else if (route && route.direct) args.push('--noproxy', '*');
   if (route && route.resolve) args.push('--resolve', route.resolve);
   args.push('--url', url);
   return new Promise((resolve, reject) => {
@@ -330,7 +343,8 @@ function postViaCurl(url, body) {
   const parsed = new URL(url);
   const hostname = parsed.hostname;
   const proxy = String(proxyFromEnv() || '').trim();
-  const routes = proxy ? [{ proxy }, {}] : [{}];
+  const routes = proxy ? [{ proxy }, { direct: true }] : [{}];
+  console.log(`[teams] delivery ${proxy ? 'proxy then direct' : 'direct'}`);
   let index = 0;
   const next = (last) => {
     if (index >= routes.length) return Promise.reject(last || new Error('Teams webhook failed'));
@@ -550,22 +564,42 @@ function testCard(cfg, when) {
   ]);
 }
 
-function queueWebhookTest() {
+async function queueWebhookTest() {
   const cfg = publicStatus();
   if (!cfg.webhookConfigured) throw new Error('Paste the Teams webhook URL first');
   const now = new Date().toISOString();
   const job = {
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
-    state: 'queued',
+    state: 'sending',
     httpStatus: null,
-    message: `Queued at ${clickTime(now)}. The background sender on this PC will post it.`,
+    message: 'Posting the test card to the chat.',
     chat: cfg.webhookChat || '',
     requestedAt: now,
     updatedAt: now,
   };
   saveJob(job);
-  console.log('[teams-test] queued for the background sender');
-  return publicJob(job);
+  try {
+    const result = await postWebhook(cfg.webhookUrl, testCard(cfg, clickTime(now)));
+    job.state = 'accepted';
+    job.httpStatus = result.status;
+    job.message = `Teams accepted the test (HTTP ${result.status}).${job.chat ? ` Check ${job.chat}.` : ' Check the chat.'}`;
+    job.updatedAt = new Date().toISOString();
+    saveJob(job);
+    console.log(`[teams-test] accepted HTTP ${result.status}`);
+    return publicJob(job);
+  } catch (err) {
+    const message = safeDetail(err);
+    const blocked = !!(err && err.blocked) || /could not open a connection|Outbound HTTPS|blocked|cannot reach|cannot resolve/i.test(message);
+    job.state = blocked ? 'queued' : 'failed';
+    job.httpStatus = Number(err && err.status) || null;
+    job.message = blocked
+      ? `${message} Left queued for a machine that can reach Teams.`
+      : message;
+    job.updatedAt = new Date().toISOString();
+    saveJob(job);
+    console.log(`[teams-test] ${job.state}`);
+    return publicJob(job);
+  }
 }
 
 function queueOutbox(alertId, card) {
