@@ -247,45 +247,32 @@ function SliceBar({
   threshold: number | null;
   onOpen: (label: string) => void;
 }) {
-  const total = parts.reduce((sum, part) => sum + Math.max(part.value, 0), 0);
-  const scale = Math.max(total, threshold && threshold > 0 ? threshold : 0, 1);
+  const total = parts.reduce((sum, part) => sum + Math.max(part.value, 0), 0) || 1;
   return (
-    <div>
-      <div className="relative h-7">
-        <div className="flex h-7 overflow-hidden rounded-md bg-slate-100">
-          {parts.map((part) => {
-            const width = (Math.max(part.value, 0) / scale) * 100;
-            const share = total > 0 ? (Math.max(part.value, 0) / total) * 100 : 0;
-            return (
-              <button
-                key={part.label}
-                type="button"
-                className="group relative flex min-w-[8px] items-center justify-center text-[11px] font-semibold text-white"
-                style={{ width: `${width}%`, background: part.color }}
-                onClick={() => onOpen(part.label)}
-              >
-                <span className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 hidden w-48 -translate-x-1/2 rounded-md bg-slate-900 px-2 py-1.5 text-left text-[10px] font-medium leading-4 text-white shadow-lg group-hover:block">
-                  {part.label}
-                  <br />
-                  Count: {formatCount(part.value)}
-                  <br />
-                  Threshold: {threshold == null ? '—' : formatCount(threshold)}
-                  <br />
-                  {share.toFixed(1)}% of this check
-                </span>
-                {width >= 12 ? formatCount(part.value) : ''}
-              </button>
-            );
-          })}
-        </div>
-        {threshold != null && threshold > 0 ? (
-          <div
-            className="pointer-events-none absolute inset-y-0 w-0.5 bg-slate-900"
-            style={{ left: `${Math.min(100, (threshold / scale) * 100)}%` }}
-          />
-        ) : null}
+    <div className="min-w-0">
+      <div className="flex h-8 w-full overflow-hidden rounded-full bg-slate-200">
+        {parts.map((part, index) => {
+          const value = Math.max(part.value, 0);
+          const share = (value / total) * 100;
+          const showCount = share >= 8;
+          return (
+            <button
+              key={part.label}
+              type="button"
+              title={`${part.label}: ${formatCount(value)}${threshold == null ? '' : ` · threshold ${formatCount(threshold)}`}`}
+              className="flex min-w-[10px] items-center justify-center text-sm font-bold leading-none text-white"
+              style={{
+                flex: `${value} 1 0%`,
+                background: part.color,
+                borderLeft: index > 0 ? '2px solid #ffffff' : undefined,
+              }}
+              onClick={() => onOpen(part.label)}
+            >
+              {showCount ? formatCount(value) : ''}
+            </button>
+          );
+        })}
       </div>
-      {threshold != null ? <div className="mt-0.5 text-[10px] font-medium text-slate-500">Threshold: {formatCount(threshold)}</div> : null}
     </div>
   );
 }
@@ -293,7 +280,7 @@ function SliceBar({
 function DistributionBar({ split }: { split: Split }) {
   if (split.mode === 'empty') {
     return (
-      <div className="flex h-7 items-center justify-center rounded-md bg-slate-100 text-[11px] text-slate-400">
+      <div className="flex h-8 w-full items-center justify-center rounded-full bg-slate-200 text-[11px] text-slate-400">
         Not graded
       </div>
     );
@@ -309,13 +296,13 @@ function DistributionBar({ split }: { split: Split }) {
     .map((part) => `${BAND_LABEL[part.band]} ${split.mode === 'value' && split.value != null ? formatCount(split.value) : formatCount(part.count)}`)
     .join(' · ');
   return (
-    <div className="flex h-7 overflow-hidden rounded-md" title={title}>
+    <div className="flex h-8 w-full overflow-hidden rounded-full bg-slate-200" title={title}>
       {parts.filter((part) => part.count > 0).map((part) => {
         const share = part.count / total;
         return (
           <div
             key={part.band}
-            className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold text-white"
+            className="flex min-w-[10px] items-center justify-center text-sm font-bold leading-none text-white"
             style={{ width: `${share * 100}%`, background: BAND_COLOR[part.band] }}
           >
             {barText(split, part.band, share)}
@@ -831,7 +818,7 @@ export default function CategoryVisibility({
             <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
           </div>
         ) : null}
-        <div className="hidden grid-cols-[minmax(0,1.05fr)_64px_88px_minmax(140px,1fr)_minmax(88px,0.5fr)_72px_108px] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+        <div className="hidden grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
           <div>Check</div>
           <div>Threshold</div>
           <div>Severity</div>
@@ -860,7 +847,7 @@ export default function CategoryVisibility({
                   return (
                     <div
                       key={scenario.id}
-                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.05fr)_64px_88px_minmax(140px,1fr)_minmax(88px,0.5fr)_72px_108px] md:gap-3"
+                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] md:gap-3"
                     >
                       <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
                         <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
