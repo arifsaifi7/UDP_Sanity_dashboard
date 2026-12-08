@@ -188,6 +188,29 @@ function namedColumn(keys: string[], wanted?: string | null) {
   return keys.find((key) => key.toUpperCase() === name.toUpperCase()) || '';
 }
 
+function isPip(scenario: Scenario) {
+  return /pip/i.test(scenario.name || '');
+}
+
+function thresholdLines(scenario: Scenario) {
+  const warn = scenario.threshold_warning;
+  const crit = scenario.threshold_critical;
+  const threshold = warn != null && Number.isFinite(Number(warn))
+    ? Number(warn)
+    : crit != null && Number.isFinite(Number(crit))
+      ? Number(crit)
+      : null;
+  if (threshold == null) return null;
+  const criticalAt = warn != null && crit != null && Number.isFinite(Number(crit)) ? Number(crit) : threshold * 1.25;
+  return { threshold, criticalAt: Math.max(criticalAt, threshold) };
+}
+
+function breachOf(count: number, lines: { threshold: number; criticalAt: number }): HealthBand {
+  if (count <= lines.threshold) return 'healthy';
+  if (count <= lines.criticalAt) return 'warning';
+  return 'critical';
+}
+
 function graphSlices(scenario: Scenario): SlicePart[] | null {
   const rows = scenario.snapshot?.graphRows || [];
   if (!rows.length) return null;
@@ -206,33 +229,63 @@ function graphSlices(scenario: Scenario): SlicePart[] | null {
     if (!label || !Number.isFinite(value) || /^total$/i.test(label)) return;
     merged.set(label, (merged.get(label) || 0) + value);
   });
+  const lines = isPip(scenario) ? thresholdLines(scenario) : null;
   const parts = Array.from(merged.entries()).map(([label, value], index) => ({
     label,
     value,
-    color: SLICE_COLORS[index % SLICE_COLORS.length],
+    color: lines ? BAND_COLOR[breachOf(value, lines)] : SLICE_COLORS[index % SLICE_COLORS.length],
   }));
   return parts.length ? parts : null;
 }
 
-function SliceBar({ parts, onOpen }: { parts: SlicePart[]; onOpen: (label: string) => void }) {
+function SliceBar({
+  parts,
+  threshold,
+  onOpen,
+}: {
+  parts: SlicePart[];
+  threshold: number | null;
+  onOpen: (label: string) => void;
+}) {
   const total = parts.reduce((sum, part) => sum + Math.max(part.value, 0), 0);
+  const scale = Math.max(total, threshold && threshold > 0 ? threshold : 0, 1);
   return (
-    <div className="flex h-7 overflow-hidden rounded-md bg-slate-100">
-      {parts.map((part) => {
-        const share = total > 0 ? Math.max(part.value, 0) / total : 0;
-        return (
-          <button
-            key={part.label}
-            type="button"
-            title={`${part.label}: ${formatCount(part.value)}`}
-            className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold text-white"
-            style={{ flex: `${Math.max(part.value, 0)} 1 0%`, background: part.color }}
-            onClick={() => onOpen(part.label)}
-          >
-            {share >= 0.14 ? formatCount(part.value) : ''}
-          </button>
-        );
-      })}
+    <div>
+      <div className="relative h-7">
+        <div className="flex h-7 overflow-hidden rounded-md bg-slate-100">
+          {parts.map((part) => {
+            const width = (Math.max(part.value, 0) / scale) * 100;
+            const share = total > 0 ? (Math.max(part.value, 0) / total) * 100 : 0;
+            return (
+              <button
+                key={part.label}
+                type="button"
+                className="group relative flex min-w-[8px] items-center justify-center text-[11px] font-semibold text-white"
+                style={{ width: `${width}%`, background: part.color }}
+                onClick={() => onOpen(part.label)}
+              >
+                <span className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 hidden w-48 -translate-x-1/2 rounded-md bg-slate-900 px-2 py-1.5 text-left text-[10px] font-medium leading-4 text-white shadow-lg group-hover:block">
+                  {part.label}
+                  <br />
+                  Count: {formatCount(part.value)}
+                  <br />
+                  Threshold: {threshold == null ? '—' : formatCount(threshold)}
+                  <br />
+                  {share.toFixed(1)}% of this check
+                </span>
+                {width >= 12 ? formatCount(part.value) : ''}
+              </button>
+            );
+          })}
+        </div>
+        {threshold != null && threshold > 0 ? (
+          <div
+            className="pointer-events-none absolute inset-y-0 w-0.5 bg-slate-900"
+            style={{ left: `${Math.min(100, (threshold / scale) * 100)}%` }}
+          />
+        ) : null}
+      </div>
+      {threshold != null ? <div className="mt-0.5 text-[10px] font-medium text-slate-500">Threshold: {formatCount(threshold)}</div> : null}
     </div>
   );
 }
@@ -496,8 +549,16 @@ export default function CategoryVisibility({
           </div>
         </div>
         {checks.some((item) => statusSegments(item)) ? <StatusLegend /> : null}
-        <div className="hidden grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+        {checks.some((item) => isPip(item) && thresholdLines(item)) ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-2 text-[11px] text-slate-600">
+            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-600" /> Within threshold</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> Near threshold</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
+          </div>
+        ) : null}
+        <div className="hidden grid-cols-[minmax(0,1.15fr)_72px_92px_minmax(180px,1fr)_minmax(120px,0.7fr)] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
           <div>Check</div>
+          <div>Threshold</div>
           <div>Severity</div>
           <div>Health distribution</div>
           <div className="text-right">{checks.some((item) => statusSegments(item)) ? 'Total' : 'Records'}</div>
@@ -521,19 +582,22 @@ export default function CategoryVisibility({
                   return (
                     <div
                       key={scenario.id}
-                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_92px_minmax(160px,1fr)_minmax(120px,0.7fr)] md:gap-3"
+                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_72px_92px_minmax(180px,1fr)_minmax(120px,0.7fr)] md:gap-3"
                     >
                       <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
                         <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
                         {detail ? <span className="block truncate text-[11px] text-slate-500">{detail}</span> : null}
                       </button>
+                      <span className="text-sm font-semibold text-slate-800">
+                        {thresholdLines(scenario) ? formatCount(thresholdLines(scenario)!.threshold) : '—'}
+                      </span>
                       <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>
                         {BAND_LABEL[band]}
                       </span>
                       {segments ? (
                         <StatusSegmentBar data={segments} blink={blinking.has(scenario.id)} onOpen={(label) => openRecords(scenario, label)} />
                       ) : slices ? (
-                        <SliceBar parts={slices} onOpen={(label) => openRecords(scenario, label)} />
+                        <SliceBar parts={slices} threshold={isPip(scenario) ? thresholdLines(scenario)?.threshold ?? null : null} onOpen={(label) => openRecords(scenario, label)} />
                       ) : (
                         <DistributionBar split={split} />
                       )}

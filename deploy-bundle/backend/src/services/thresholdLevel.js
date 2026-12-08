@@ -116,6 +116,28 @@ function tableLevel(cfg, rows) {
   return max;
 }
 
+function pipLevel(scenario, rows) {
+  if (!/pip/i.test(String(scenario.name || '')) || !rows.length) return null;
+  const warn = scenario.threshold_warning;
+  const crit = scenario.threshold_critical;
+  const threshold = warn != null && warn !== '' && Number.isFinite(Number(warn))
+    ? Number(warn)
+    : crit != null && crit !== '' && Number.isFinite(Number(crit))
+      ? Number(crit)
+      : null;
+  if (threshold == null) return null;
+  const criticalAt = warn != null && warn !== '' && crit != null && crit !== '' && Number.isFinite(Number(crit))
+    ? Number(crit)
+    : threshold * 1.25;
+  const keys = Object.keys(rows[0]);
+  const field = scenario.value_field || keys.find((key) => typeof rows[0][key] === 'number') || keys[keys.length - 1];
+  const value = Number(field ? rows[0][field] ?? readCol(rows[0], field) : NaN);
+  if (!Number.isFinite(value)) return null;
+  if (value <= threshold) return 'ok';
+  if (value <= Math.max(criticalAt, threshold)) return 'warning';
+  return 'critical';
+}
+
 function kpiLevel(scenario, rows) {
   if (!rows.length) return 'ok';
   const keys = Object.keys(rows[0]);
@@ -138,6 +160,8 @@ function kpiLevel(scenario, rows) {
 function evaluateScenarioThresholdLevel(scenario, rows) {
   const list = Array.isArray(rows) ? rows : [];
   if (!list.length) return 'ok';
+  const pip = pipLevel(scenario, list);
+  if (pip) return pip;
   const cfg = parseTableConfig(scenario.table_config);
   if (scenario.chart_type === 'table') {
     const table = tableLevel(cfg, list);

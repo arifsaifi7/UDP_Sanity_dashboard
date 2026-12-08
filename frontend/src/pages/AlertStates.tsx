@@ -770,6 +770,15 @@ export default function AlertStates() {
           <div className="space-y-4">
             {category.trim().toLowerCase() === 'sanity' ? (
               <SanityBoard scenarios={filtered} connectionId={active?.id} />
+            ) : isBillFeed(category) ? (
+              <div className="space-y-4">
+                <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+                {filtered.map((scenario) => (
+                  <div id={`scenario-widget-${scenario.id}`} key={scenario.id} className="scroll-mt-4 min-w-0">
+                    <Widget scenario={scenario} connectionId={active?.id} />
+                  </div>
+                ))}
+              </div>
             ) : (
               <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
             )}

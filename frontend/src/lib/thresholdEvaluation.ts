@@ -106,6 +106,34 @@ function detectValue(rows: Array<Record<string, unknown>>): string | null {
   return prefer || keys.find((k) => typeof rows[0][k] === 'number') || keys[1] || keys[0];
 }
 
+function pipThreshold(scenario: Scenario) {
+  const warn = scenario.threshold_warning;
+  const crit = scenario.threshold_critical;
+  const threshold = warn != null && Number.isFinite(Number(warn))
+    ? Number(warn)
+    : crit != null && Number.isFinite(Number(crit))
+      ? Number(crit)
+      : null;
+  if (threshold == null) return null;
+  const criticalAt = warn != null && crit != null && Number.isFinite(Number(crit))
+    ? Number(crit)
+    : threshold * 1.25;
+  return { threshold, criticalAt: Math.max(criticalAt, threshold) };
+}
+
+function evaluatePipLevel(scenario: Scenario, rows: Array<Record<string, unknown>>): ThresholdLevel | null {
+  if (!/pip/i.test(scenario.name || '')) return null;
+  const lines = pipThreshold(scenario);
+  if (!lines) return null;
+  const valueField = scenario.value_field || detectValue(rows);
+  if (!valueField) return null;
+  const value = Number(rows[0][valueField] ?? readCol(rows[0], valueField));
+  if (!Number.isFinite(value)) return null;
+  if (value <= lines.threshold) return 'ok';
+  if (value <= lines.criticalAt) return 'warning';
+  return 'critical';
+}
+
 function evaluateKpiLevel(scenario: Scenario, rows: Array<Record<string, unknown>>): ThresholdLevel {
   const valueField = scenario.value_field || detectValue(rows);
   if (!valueField || !rows.length) return 'ok';
@@ -151,6 +179,9 @@ export function evaluateScenarioThresholdLevel(
   rows: Array<Record<string, unknown>>
 ): ThresholdLevel {
   if (!rows.length) return 'ok';
+
+  const pip = evaluatePipLevel(scenario, rows);
+  if (pip) return pip;
 
   if (scenario.chart_type === 'table') {
     const tableLevel = evaluateTableLevel(scenario.table_config || {}, rows);

@@ -336,6 +336,48 @@ function firstNumber(rows) {
   return null;
 }
 
+function pipHealth(scenario, rows, graphRows) {
+  if (!/pip/i.test(String(scenario.name || ''))) return undefined;
+  const warn = scenario.threshold_warning;
+  const crit = scenario.threshold_critical;
+  const threshold = warn != null && warn !== '' && Number.isFinite(Number(warn))
+    ? Number(warn)
+    : crit != null && crit !== '' && Number.isFinite(Number(crit))
+      ? Number(crit)
+      : null;
+  const criticalAt = threshold == null
+    ? null
+    : warn != null && warn !== '' && crit != null && crit !== '' && Number.isFinite(Number(crit))
+      ? Number(crit)
+      : threshold * 1.25;
+  const list = Array.isArray(graphRows) ? graphRows : [];
+  const keys = list[0] ? Object.keys(list[0]) : [];
+  const labelKey = keys.find((key) => /remark/i.test(key)) || keys.find((key) => typeof list[0][key] === 'string') || '';
+  const valueKey = keys.find((key) => key !== labelKey && typeof list[0][key] === 'number') || '';
+  const remarks = [];
+  list.forEach((row) => {
+    const remark = labelKey ? String(row[labelKey] ?? '').trim() : '';
+    const count = valueKey ? Number(row[valueKey]) : NaN;
+    if (!remark || !Number.isFinite(count) || /^total$/i.test(remark)) return;
+    remarks.push({ remark, count });
+  });
+  const fromRows = Array.isArray(rows) && rows[0] ? Number(rows[0].VALUE ?? rows[0].value ?? rows[0].COUNT ?? rows[0].count) : NaN;
+  const total = Number.isFinite(fromRows) ? fromRows : remarks.reduce((sum, item) => sum + item.count, 0);
+  let severity = 'Not graded';
+  if (threshold != null && Number.isFinite(total)) {
+    if (total <= threshold) severity = 'Healthy';
+    else if (total <= Math.max(criticalAt, threshold)) severity = 'Warning';
+    else severity = 'Critical';
+  }
+  return {
+    check_name: scenario.name,
+    threshold,
+    total_count: Number.isFinite(total) ? total : 0,
+    severity,
+    remarks,
+  };
+}
+
 function remembered(scenario) {
   const hit = resultCache.get(cacheKey(scenario));
   if (!hit) return null;
@@ -361,6 +403,8 @@ router.get('/', (req, res) => {
         scenario.webhook_subject = '';
         scenario.teams_alert = null;
       }
+      const health = pipHealth(scenario, payload && payload.ok ? payload.rows : [], payload && payload.ok ? payload.graphRows : []);
+      if (health) scenario.health = health;
       if (payload && payload.ok) {
         scenario.snapshot = {
           rows: (payload.rows || []).slice(0, 40),
