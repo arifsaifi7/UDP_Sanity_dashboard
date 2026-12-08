@@ -250,7 +250,7 @@ function SliceBar({
   const total = parts.reduce((sum, part) => sum + Math.max(part.value, 0), 0) || 1;
   return (
     <div className="min-w-0">
-      <div className="flex h-8 w-full overflow-hidden rounded-full bg-slate-200">
+      <div className="flex h-5 w-full overflow-hidden rounded-full bg-slate-200">
         {parts.map((part, index) => {
           const value = Math.max(part.value, 0);
           const share = (value / total) * 100;
@@ -260,7 +260,7 @@ function SliceBar({
               key={part.label}
               type="button"
               title={`${part.label}: ${formatCount(value)}${threshold == null ? '' : ` · threshold ${formatCount(threshold)}`}`}
-              className="flex min-w-[10px] items-center justify-center text-sm font-bold leading-none text-white"
+              className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold leading-none text-white"
               style={{
                 flex: `${value} 1 0%`,
                 background: part.color,
@@ -280,7 +280,7 @@ function SliceBar({
 function DistributionBar({ split }: { split: Split }) {
   if (split.mode === 'empty') {
     return (
-      <div className="flex h-8 w-full items-center justify-center rounded-full bg-slate-200 text-[11px] text-slate-400">
+      <div className="flex h-5 w-full items-center justify-center rounded-full bg-slate-200 text-[11px] text-slate-400">
         Not graded
       </div>
     );
@@ -296,13 +296,13 @@ function DistributionBar({ split }: { split: Split }) {
     .map((part) => `${BAND_LABEL[part.band]} ${split.mode === 'value' && split.value != null ? formatCount(split.value) : formatCount(part.count)}`)
     .join(' · ');
   return (
-    <div className="flex h-8 w-full overflow-hidden rounded-full bg-slate-200" title={title}>
+    <div className="flex h-5 w-full overflow-hidden rounded-full bg-slate-200" title={title}>
       {parts.filter((part) => part.count > 0).map((part) => {
         const share = part.count / total;
         return (
           <div
             key={part.band}
-            className="flex min-w-[10px] items-center justify-center text-sm font-bold leading-none text-white"
+            className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold leading-none text-white"
             style={{ width: `${share * 100}%`, background: BAND_COLOR[part.band] }}
           >
             {barText(split, part.band, share)}
@@ -818,7 +818,7 @@ export default function CategoryVisibility({
             <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
           </div>
         ) : null}
-        <div className="hidden grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+        <div className="hidden grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
           <div>Check</div>
           <div>Threshold</div>
           <div>Severity</div>
@@ -834,7 +834,7 @@ export default function CategoryVisibility({
             {sections.map((section) => (
               <div key={section.title || 'checks'}>
                 {section.title ? (
-                  <div className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-sm font-bold text-slate-900">{section.title}</div>
+                  <div className="border-b border-slate-100 bg-slate-50 px-4 py-1 text-sm font-bold text-slate-900">{section.title}</div>
                 ) : null}
                 {section.items.map((scenario) => {
                   const band = gradeScenario(scenario);
@@ -847,7 +847,7 @@ export default function CategoryVisibility({
                   return (
                     <div
                       key={scenario.id}
-                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] md:gap-3"
+                      className="grid w-full grid-cols-1 items-center gap-1.5 border-b border-slate-100 px-4 py-1 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] md:gap-2"
                     >
                       <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
                         <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>

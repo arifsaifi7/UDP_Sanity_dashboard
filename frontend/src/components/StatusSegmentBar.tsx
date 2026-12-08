@@ -144,7 +144,7 @@ export function StatusSegmentBar({
 
   return (
     <div className="relative min-w-0" title={title}>
-      <div className="flex h-8 w-full overflow-hidden rounded-full bg-slate-200">
+      <div className="flex h-5 w-full overflow-hidden rounded-full bg-slate-200">
         {total === 0 ? (
           <div className="flex flex-1 items-center justify-center text-sm font-bold text-slate-500">0</div>
         ) : (
@@ -153,7 +153,7 @@ export function StatusSegmentBar({
               key={part.key}
               type="button"
               title={`${part.label}: ${formatCount(part.value)}`}
-              className="flex items-center justify-center text-[15px] font-bold leading-none"
+              className="flex items-center justify-center text-[11px] font-semibold leading-none"
               style={{
                 flex: `${part.value} 1 0%`,
                 minWidth: 6,
