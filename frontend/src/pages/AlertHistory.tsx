@@ -228,7 +228,7 @@ export default function AlertHistory() {
             <History size={22} /> Alert History
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Email and Teams alerts are kept here. Acknowledge and resolve stay on this server. Send Teams queues the card again.
+            Only today's alerts are kept. Acknowledge and resolve stay on this server. Send Teams queues the card again.
           </p>
         </div>
         <button className="btn-secondary" onClick={load} disabled={loading}>

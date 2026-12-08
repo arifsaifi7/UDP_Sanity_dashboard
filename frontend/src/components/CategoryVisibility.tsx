@@ -790,43 +790,45 @@ export default function CategoryVisibility({
       </div>
 
       <div className="card overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
-          <div>
+        <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2">
+          <div className="shrink-0 leading-tight">
             <div className="text-sm font-semibold text-slate-900">Checks</div>
-            <div className="text-xs text-slate-500">{checks.length} of {scenarios.length} shown</div>
+            <div className="text-[11px] text-slate-500">{checks.length} of {scenarios.length}</div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <select className="input h-8 text-xs" value={lobFilter} onChange={(event) => setLobFilter(event.target.value)}>
+          {checks.some((item) => isPip(item) && thresholdLines(item)) ? (
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+              <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-600" /> Within threshold</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> Near threshold</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
+            </div>
+          ) : (
+            <div className="flex-1" />
+          )}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <select className="input h-7 px-1.5 text-[11px]" style={{ width: '6.25rem' }} value={lobFilter} onChange={(event) => setLobFilter(event.target.value)}>
               <option value="all">All LOBs</option>
               {lobs.map((lob) => <option key={lob} value={lob}>{lob}</option>)}
             </select>
-            <select className="input h-8 text-xs" value={sortKey} onChange={(event) => setSortKey(event.target.value as 'order' | 'severity' | 'name' | 'age' | 'records')}>
-              {billFeed ? <option value="order">Sort by saved order</option> : null}
-              <option value="severity">Sort by severity</option>
-              <option value="name">Sort by name</option>
-              <option value="records">Sort by records</option>
-              <option value="age">Sort by result age</option>
+            <select className="input h-7 px-1.5 text-[11px]" style={{ width: '7.5rem' }} value={sortKey} onChange={(event) => setSortKey(event.target.value as 'order' | 'severity' | 'name' | 'age' | 'records')}>
+              {billFeed ? <option value="order">Saved order</option> : null}
+              <option value="severity">Severity</option>
+              <option value="name">Name</option>
+              <option value="records">Records</option>
+              <option value="age">Result age</option>
             </select>
-            <div className="relative w-full sm:w-44">
-              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input className="input h-8 pl-8 text-xs" value={query} placeholder="Filter checks" onChange={(event) => setQuery(event.target.value)} />
+            <div className="relative" style={{ width: '7.5rem' }}>
+              <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input className="input h-7 pl-6 text-[11px]" value={query} placeholder="Filter" onChange={(event) => setQuery(event.target.value)} />
             </div>
-            <button type="button" className="btn-secondary h-8 px-2.5 text-xs" disabled={!checks.length} onClick={copyChecks}>
-              <Copy size={13} /> Copy
+            <button type="button" className="btn-secondary h-7 px-2 text-[11px]" disabled={!checks.length} onClick={copyChecks}>
+              <Copy size={12} /> Copy
             </button>
-            <button type="button" className="btn-secondary h-8 px-2.5 text-xs" disabled={!checks.length} onClick={exportChecks}>
-              <Download size={13} /> CSV
+            <button type="button" className="btn-secondary h-7 px-2 text-[11px]" disabled={!checks.length} onClick={exportChecks}>
+              <Download size={12} /> CSV
             </button>
           </div>
         </div>
         {checks.some((item) => statusSegments(item)) ? <StatusLegend /> : null}
-        {checks.some((item) => isPip(item) && thresholdLines(item)) ? (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-4 py-2 text-[11px] text-slate-600">
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-600" /> Within threshold</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> Near threshold</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
-          </div>
-        ) : null}
         <div className={`hidden ${CHECK_ROW} gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid`}>
           <div>Check</div>
           <div>Threshold</div>
@@ -844,10 +846,11 @@ export default function CategoryVisibility({
             {sections.map((section) => (
               <div key={section.title || 'checks'}>
                 {section.title ? (
-                  <div className={section.tone === 'accent'
-                    ? 'border-b border-indigo-700 bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-500 px-4 py-1.5 text-sm font-bold tracking-wide text-white'
-                    : 'border-b border-slate-100 bg-slate-50 px-4 py-1 text-sm font-bold text-slate-900'}
-                  >{section.title}</div>
+                  <div className="border-b border-slate-100 px-4 py-1">
+                    <span className="inline-flex max-w-full rounded-md bg-gradient-to-r from-brand-purple-700 to-brand-primary px-2.5 py-0.5 text-sm font-bold tracking-wide text-white">
+                      {section.title}
+                    </span>
+                  </div>
                 ) : null}
                 {section.items.map((scenario) => {
                   const band = gradeScenario(scenario);
