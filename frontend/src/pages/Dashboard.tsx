@@ -8,7 +8,7 @@ import type { Scenario } from '../lib/types';
 import Widget from '../components/Widget';
 import SanityBoard from '../components/SanityBoard';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
-import ExecutiveStrip from '../components/ExecutiveStrip';
+import OpsOverview from '../components/OpsOverview';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -122,6 +122,8 @@ export default function Dashboard() {
   const [category, setCategory] = useState<string>('');
   const [categoryOrder, setCategoryOrder] = useState<Record<string, number>>({});
   const [nonce, setNonce] = useState(0);
+  const [checkQuery, setCheckQuery] = useState('');
+  const [refreshedAt, setRefreshedAt] = useState<Date | null>(null);
   const [quickLinks, setQuickLinks] = useState<Array<{ id: string; label: string; url: string; color?: string }>>([]);
   const [lookupQueries, setLookupQueries] = useState<LookupQuery[]>([]);
   const [lookupActions, setLookupActions] = useState<{ udp: Record<string, string>; fx: string }>({
@@ -149,6 +151,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   const canScenarios = canChange(user, 'scenarios');
   const canSettings = canChange(user, 'settings');
+  const canReco = canChange(user, 'reco');
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const lastFocusedRef = useRef<string | null>(null);
@@ -163,8 +166,17 @@ export default function Dashboard() {
       setLoadError(requestError(e, 'Could not load the dashboard'));
     } finally {
       setLoading(false);
+      setRefreshedAt(new Date());
     }
   };
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      load();
+      setNonce((value) => value + 1);
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     api
@@ -288,7 +300,12 @@ export default function Dashboard() {
     setCategory(sidebarCategories[0]);
   }, [sidebarCategories, category]);
 
-  const filtered = category ? scenarios.filter((s) => s.category === category) : [];
+  const filtered = useMemo(() => {
+    const inCategory = category ? scenarios.filter((item) => item.category === category) : [];
+    const needle = checkQuery.trim().toLowerCase();
+    if (!needle) return inCategory;
+    return inCategory.filter((item) => `${item.name} ${item.category || ''} ${item.lob || ''}`.toLowerCase().includes(needle));
+  }, [scenarios, category, checkQuery]);
 
   const focusId = searchParams.get('focus');
   const focusCategory = searchParams.get('category');
@@ -407,7 +424,21 @@ export default function Dashboard() {
       </div>
 
       {!lookupOpen ? (
-        <ExecutiveStrip scenarios={scenarios} refreshKey={nonce} connectionName={active?.name || null} />
+        <OpsOverview
+          scenarios={scenarios}
+          refreshKey={nonce}
+          loading={loading}
+          refreshedAt={refreshedAt}
+          connectionName={active?.name || null}
+          checkQuery={checkQuery}
+          onCheckQuery={setCheckQuery}
+          onRefresh={() => {
+            load();
+            setNonce((value) => value + 1);
+          }}
+          canSettings={canSettings}
+          canReco={canReco}
+        />
       ) : null}
 
       <div className="flex flex-1 min-h-0 gap-4">
