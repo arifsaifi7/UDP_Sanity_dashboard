@@ -9,6 +9,7 @@ import Widget from '../components/Widget';
 import SanityBoard from '../components/SanityBoard';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
 import OpsOverview from '../components/OpsOverview';
+import ViewTabs from '../components/ViewTabs';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -327,48 +328,22 @@ export default function Dashboard() {
     const onFocusScenario = (ev: Event) => {
       const detail = (ev as CustomEvent<{ scenarioId: string; category?: string }>).detail;
       if (!detail?.scenarioId) return;
-      if (detail.category) setCategory(detail.category);
-      window.setTimeout(() => {
-        const el = document.getElementById(`scenario-widget-${detail.scenarioId}`);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.classList.add('scenario-widget-focus');
-          window.setTimeout(() => el.classList.remove('scenario-widget-focus'), 4500);
-        }
-      }, 200);
+      const next = new URLSearchParams();
+      next.set('focus', detail.scenarioId);
+      if (detail.category) next.set('category', detail.category);
+      navigate(`/alert-states?${next.toString()}`);
     };
     window.addEventListener('udp-focus-scenario', onFocusScenario);
     return () => window.removeEventListener('udp-focus-scenario', onFocusScenario);
   }, []);
 
   useEffect(() => {
-    if (!focusId || loading) return;
-    if (lastFocusedRef.current === focusId && !searchParams.get('focus')) return;
-
-    const scenario = scenarios.find((s) => s.id === focusId);
-    if (scenario && category && scenario.category !== category) return;
-
-    const timer = window.setTimeout(() => {
-      const el = document.getElementById(`scenario-widget-${focusId}`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.classList.add('scenario-widget-focus');
-        window.setTimeout(() => el.classList.remove('scenario-widget-focus'), 4500);
-        lastFocusedRef.current = focusId;
-      }
-      setSearchParams(
-        (prev) => {
-          const next = new URLSearchParams(prev);
-          next.delete('focus');
-          next.delete('category');
-          return next;
-        },
-        { replace: true }
-      );
-    }, 150);
-
-    return () => window.clearTimeout(timer);
-  }, [focusId, focusCategory, loading, scenarios, category, filtered, searchParams, setSearchParams]);
+    if (!focusId && !focusCategory) return;
+    const next = new URLSearchParams();
+    if (focusCategory) next.set('category', focusCategory);
+    if (focusId) next.set('focus', focusId);
+    navigate(`/alert-states?${next.toString()}`, { replace: true });
+  }, [focusId, focusCategory, navigate]);
 
   return (
     <div className="flex flex-col h-full min-h-[420px] gap-3">
@@ -377,9 +352,7 @@ export default function Dashboard() {
           <div className="flex items-center gap-2 text-sm text-slate-500">
             <Activity size={14} /> Live Sanity View
           </div>
-          <h1 className="text-2xl font-bold text-slate-800 leading-tight">
-            {lookupOpen ? 'Order Lookup' : isBillFeed(category) ? 'Bill Feed' : 'Dashboard'}
-          </h1>
+          <ViewTabs />
         </div>
         <div className="flex-1 flex items-center justify-center gap-2 min-w-0 flex-wrap">
           {quickLinks.filter((link) => !/ocp/i.test(link.label || '')).map((link, i) => (
@@ -438,356 +411,10 @@ export default function Dashboard() {
           }}
           canSettings={canSettings}
           canReco={canReco}
+          showCheckFilter={false}
         />
       ) : null}
 
-      <div className="flex flex-1 min-h-0 gap-4">
-      <aside className="w-72 shrink-0 min-h-0 overflow-y-auto pretty-scroll pr-1 flex flex-col">
-        <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-400 mb-2">
-          <Filter size={12} /> Categories
-        </div>
-        <div className="flex flex-col gap-1">
-          {sidebarCategories.map((c) => {
-            const members = scenarios.filter((item) => (item.category || 'General') === c);
-            const counts = tallyBands(members);
-            const band = worstBand(counts);
-            const selected = category === c;
-            return (
-              <button
-                key={c}
-                onClick={() => {
-                  setLookupOpen(false);
-                  setCategory(c);
-                  setSearchParams(
-                    (prev) => {
-                      const next = new URLSearchParams(prev);
-                      next.delete('category');
-                      return next;
-                    },
-                    { replace: true }
-                  );
-                }}
-                title={`${counts.critical} critical, ${counts.warning} warning, ${counts.healthy} healthy, ${counts.ungraded} not graded`}
-                className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${
-                  selected
-                    ? 'border-transparent text-white shadow-sm'
-                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-                }`}
-                style={selected ? { background: 'var(--brand-primary)', borderColor: 'var(--brand-primary)' } : undefined}
-              >
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ background: bandColor(band), boxShadow: selected ? '0 0 0 2px rgba(255,255,255,0.85)' : undefined }}
-                />
-                <span className="min-w-0 flex-1 truncate">{c}</span>
-                <span className={`shrink-0 text-[11px] ${selected ? 'text-white/80' : 'text-slate-400'}`}>{members.length}</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-auto pt-4">
-          <button
-            type="button"
-            onClick={() => setLookupOpen(true)}
-            className={`w-full rounded-xl border p-3 text-left transition shadow-sm ${
-              lookupOpen
-                ? 'border-brand-primary bg-white ring-2 ring-brand-primary/20'
-                : 'border-slate-200 bg-white hover:border-brand-primary/50 hover:shadow-card'
-            }`}
-          >
-            <span className="flex items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-brand-purple-700 to-brand-primary text-white shadow-sm">
-                <Search size={16} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-semibold text-slate-900">Order Lookup</span>
-                <span className="block truncate text-[11px] text-slate-500">
-                  {lookupValue.order.trim() || lookupValue.udp.trim() || lookupValue.fx.trim() || 'Order, UDP trigger, or FX status'}
-                </span>
-              </span>
-            </span>
-          </button>
-        </div>
-      </aside>
-
-      <section className={`flex-1 min-w-0 min-h-0 pr-1 ${lookupOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto pretty-scroll'}`}>
-        {!active && (
-          <div className="card p-4 mb-4 flex shrink-0 items-center gap-3">
-            <Database className="text-amber-500" />
-            <div className="text-sm">
-              <div className="font-semibold text-slate-800">No active DB connection</div>
-              <div className="text-slate-500">
-                {connections.length === 0
-                  ? 'Add an Oracle connection under Settings → Oracle DB, then set it Active.'
-                  : 'Select an active connection from the header or Settings → Oracle DB.'}
-              </div>
-            </div>
-            {canSettings ? (
-            <button className="btn-primary ml-auto" onClick={() => navigate('/settings/oracle')}>
-              Configure
-            </button>
-            ) : null}
-          </div>
-        )}
-
-        {lookupOpen ? (
-          <div className="flex flex-1 min-h-0 flex-col gap-3 animate-floatUp">
-            <div className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-              <div className="h-1 bg-gradient-to-r from-brand-purple-700 via-brand-primary to-brand-accent" />
-              <div className="flex flex-wrap items-start gap-3 p-3">
-                {LOOKUP_SECTIONS.filter((section) => lookupScope === 'all' || lookupScope === section.id).map((section, sectionIndex) => {
-                  const sectionQueries = queriesFor(section.id, lookupField[section.id]);
-                  const busy = lookupBusy === section.id;
-                  return (
-                    <div key={section.id} className={`min-w-[16rem] flex-1 ${sectionIndex ? 'border-l border-slate-100 pl-3' : ''}`}>
-                      <div className="label">{section.label}</div>
-                      <div className="flex w-fit rounded-lg bg-slate-100 p-0.5">
-                        {section.fields.map((field) => (
-                          <button
-                            key={field.id}
-                            type="button"
-                            onClick={() => setLookupField((current) => ({ ...current, [section.id]: field.id }))}
-                            className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
-                              lookupField[section.id] === field.id
-                                ? 'bg-white text-brand-primary shadow-sm'
-                                : 'text-slate-500 hover:text-slate-800'
-                            }`}
-                          >
-                            {field.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="mt-2 flex items-center gap-2">
-                        <input
-                          ref={section.id === 'order' ? lookupInputRef : undefined}
-                          className="input h-10 min-w-0 flex-1 font-mono"
-                          value={lookupValue[section.id]}
-                          placeholder={section.placeholder}
-                          onChange={(event) =>
-                            setLookupValue((current) => ({ ...current, [section.id]: event.target.value }))
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter') runSection(section.id);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="btn-primary h-10 shrink-0"
-                          disabled={!lookupValue[section.id].trim() || (section.id !== 'fx' && sectionQueries.length === 0) || !!lookupBusy}
-                          onClick={() => runSection(section.id)}
-                        >
-                          <Search size={14} className={busy ? 'animate-pulse' : ''} />
-                          {busy
-                            ? section.id === 'udp' ? 'Submitting…' : 'Searching…'
-                            : section.id === 'udp' ? 'Submit' : 'Search'}
-                        </button>
-                      </div>
-                      {section.id === 'order' && sectionQueries.length > 0 && (
-                        <div className="mt-2 flex flex-wrap gap-3 text-xs">
-                          {sectionQueries.map((query, index) => (
-                            <label key={query.id} className="inline-flex items-center gap-1.5 font-medium text-slate-700">
-                              <input
-                                type="radio"
-                                name="order-lookup-query"
-                                checked={orderQueryId === query.id}
-                                onChange={() => setOrderQueryId(query.id)}
-                              />
-                              <span className={index % 2 === 0 ? 'text-brand-purple-700' : 'text-brand-primary'}>{query.name}</span>
-                            </label>
-                          ))}
-                        </div>
-                      )}
-                      {section.id !== 'order' && sectionQueries.length > 0 && (
-                        <p className="mt-1 text-[11px] text-slate-500" title={sectionQueries[0].name}>
-                          {section.id === 'udp'
-                            ? `SOP: ${sectionQueries[0].name}`
-                            : 'Fills HOMES_RECO_TD2PD_UI for this id with the same columns as RECO4_BLACK_TD2PD_UI_PROC.'}
-                        </p>
-                      )}
-                      {sectionQueries.length === 0 && (
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          {section.id === 'udp'
-                            ? 'Assign an Automation SOP for this selection under Settings → Order Lookup.'
-                            : 'Add a query under Settings → Order Lookup.'}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-                <div className="ml-auto w-[7.5rem] shrink-0">
-                  <div className="label">Show</div>
-                  <select
-                    className="input h-10 bg-brand-primary font-semibold text-white"
-                    value={lookupScope}
-                    onChange={(event) => setLookupScope(event.target.value as 'all' | LookupSectionId)}
-                  >
-                    <option className="bg-white text-slate-900" value="all">All</option>
-                    {LOOKUP_SECTIONS.map((section) => (
-                      <option className="bg-white text-slate-900" key={section.id} value={section.id}>{section.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {Object.keys(lookupPanes).length === 0 ? (
-              <div className="card flex flex-1 items-center justify-center p-8 text-center">
-                <div>
-                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-brand-primary">
-                    <Search size={18} />
-                  </div>
-                  <div className="font-semibold text-slate-800">Pick a lookup, paste a value, then search</div>
-                  <div className="mt-1 text-sm text-slate-500">
-                    Order status, UDP order trigger, and Siebel / FX status each take their own value.
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className={`grid min-h-0 flex-1 gap-3 ${Object.keys(lookupPanes).length > 1 ? 'grid-rows-2' : 'grid-rows-1'}`}>
-                {Object.entries(lookupPanes).map(([id, pane], index) => {
-                  const query = { id, name: pane?.name || id };
-                  const filterText = (lookupFilter[id] || '').trim().toLowerCase();
-                  const shownRows = pane && filterText
-                    ? pane.rows.filter((row) =>
-                        pane.columns.some((column) => lookupCell(row[column], column).toLowerCase().includes(filterText))
-                      )
-                    : pane?.rows || [];
-                  const copyShown = () => {
-                    if (!pane || !shownRows.length) return;
-                    const lines = [
-                      pane.columns.join('\t'),
-                      ...shownRows.map((row) => pane.columns.map((column) => lookupCell(row[column], column)).join('\t')),
-                    ];
-                    void copyLookupText(lines.join('\n')).then(() =>
-                      toast.success(shownRows.length === 1 ? 'Copied 1 row' : `Copied ${shownRows.length} rows`)
-                    );
-                  };
-                  const downloadShown = () => {
-                    if (!pane || !shownRows.length) return;
-                    const slug = query.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'lookup';
-                    downloadLookupCsv(`${slug}.csv`, pane.columns, shownRows);
-                  };
-                  return (
-                    <div key={query.id} className="card flex min-h-0 flex-col overflow-hidden">
-                      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-3 py-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className={`h-8 w-1 rounded-full ${index % 2 === 0 ? 'bg-brand-purple-700' : 'bg-brand-primary'}`}
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-slate-900">{query.name}</div>
-                            <div className="truncate text-[11px] text-slate-500">
-                              {pane?.loading
-                                ? 'Running…'
-                                : pane?.error
-                                  ? pane.field
-                                  : pane
-                                    ? `${
-                                        filterText
-                                          ? `${shownRows.length.toLocaleString()} of ${pane.rows.length.toLocaleString()}`
-                                          : pane.rows.length.toLocaleString()
-                                      } row${(filterText ? shownRows.length : pane.rows.length) === 1 ? '' : 's'}${
-                                        pane.truncated ? ' · first 1,000' : ''
-                                      }`
-                                    : 'Waiting'}
-                            </div>
-                          </div>
-                        </div>
-                        {pane && !pane.loading && !pane.error && pane.rows.length > 0 && (
-                          <div className="flex shrink-0 items-center gap-2">
-                            <div className="relative">
-                              <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
-                              <input
-                                className="input h-8 w-40 pl-7 text-xs"
-                                value={lookupFilter[id] || ''}
-                                placeholder="Search"
-                                onChange={(event) => setLookupFilter((prev) => ({ ...prev, [id]: event.target.value }))}
-                              />
-                            </div>
-                            <button type="button" className="btn-secondary h-8 px-2.5 text-xs" disabled={!shownRows.length} onClick={copyShown}>
-                              <Copy size={13} /> Copy
-                            </button>
-                            <button type="button" className="btn-primary h-8 px-2.5 text-xs" disabled={!shownRows.length} onClick={downloadShown}>
-                              <Download size={13} /> Download
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      {!pane || pane.loading ? (
-                        <div className="flex flex-1 items-center justify-center text-sm text-slate-400">Running {query.name}…</div>
-                      ) : pane.error ? (
-                        <div className="flex-1 overflow-auto p-4 text-sm text-red-600">{pane.error}</div>
-                      ) : pane.rows.length === 0 ? (
-                        <div className="flex flex-1 items-center justify-center text-sm text-slate-500">No rows for this value.</div>
-                      ) : shownRows.length === 0 ? (
-                        <div className="flex flex-1 items-center justify-center text-sm text-slate-500">No rows match this search.</div>
-                      ) : (
-                        <div className="min-h-0 flex-1 overflow-auto pretty-scroll">
-                          <table className="w-max text-[11px] border-collapse text-slate-900">
-                            <thead className="sticky top-0 z-10 bg-slate-50">
-                              <tr>
-                                {pane.columns.map((column) => (
-                                  <th
-                                    key={column}
-                                    className="whitespace-nowrap border-b border-slate-200 px-2 py-1.5 text-left text-[10px] font-semibold uppercase tracking-wide text-slate-500"
-                                  >
-                                    {column}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {shownRows.map((row, rowIndex) => (
-                                <tr key={rowIndex} className={rowIndex === 0 ? 'bg-rose-50/70' : rowIndex % 2 ? 'bg-slate-50/80' : ''}>
-                                  {pane.columns.map((column) => (
-                                    <td
-                                      key={column}
-                                      className={`whitespace-nowrap px-2 py-1 font-medium text-slate-950 ${
-                                        plainLookupColumn(column) ? 'font-mono' : ''
-                                      }`}
-                                    >
-                                      {lookupCell(row[column], column)}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ) : loading || loadError ? (
-          <LoadNotice loading={loading} error={loadError} onRetry={load} />
-        ) : filtered.length === 0 ? (
-          <div className="card p-10 text-center">
-            <div className="text-slate-700 font-semibold">No widgets yet</div>
-            <div className="text-sm text-slate-500 mt-1">
-              {canScenarios
-                ? 'Head to Settings → Query Scenarios to add your first status.'
-                : 'An admin has not added widgets yet.'}
-            </div>
-            {canScenarios ? (
-            <button className="btn-primary mt-4" onClick={() => navigate('/settings/scenarios?new=1')}>
-              <PlusCircle size={14} /> Add Widget
-            </button>
-            ) : null}
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {category.trim().toLowerCase() === 'sanity' ? (
-              <SanityBoard scenarios={filtered} connectionId={active?.id} />
-            ) : (
-              <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
-            )}
-          </div>
-        )}
-      </section>
-      </div>
     </div>
   );
 }

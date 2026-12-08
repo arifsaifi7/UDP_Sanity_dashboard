@@ -2,6 +2,7 @@ import { useEffect, type ReactElement } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
+import AlertStates from './pages/AlertStates';
 import OrderClearance from './pages/OrderClearance';
 import TransactionRepush from './pages/TransactionRepush';
 import Automation from './pages/Automation';
@@ -45,6 +46,7 @@ export default function App() {
       <Route element={<ProtectedShell />}>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/alert-states" element={<AlertStates />} />
         <Route path="/alert-history" element={<AlertHistory />} />
         <Route path="/order-clearance" element={<Allow area="reco"><OrderClearance /></Allow>} />
         {/* Legacy alias */}

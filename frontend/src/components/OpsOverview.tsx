@@ -65,6 +65,7 @@ interface Props {
   onRefresh: () => void;
   canSettings: boolean;
   canReco: boolean;
+  showCheckFilter?: boolean;
 }
 
 function clock(date: Date | null) {
@@ -112,6 +113,7 @@ export default function OpsOverview({
   onRefresh,
   canSettings,
   canReco,
+  showCheckFilter = true,
 }: Props) {
   const navigate = useNavigate();
   const [dark, setDark] = useState(() => localStorage.getItem('udp_ops_theme') !== 'light');
@@ -279,12 +281,14 @@ export default function OpsOverview({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            value={checkQuery}
-            onChange={(event) => onCheckQuery(event.target.value)}
-            placeholder="Filter checks"
-            className={`w-40 rounded-lg border px-2.5 py-1.5 text-xs ${dark ? 'border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500' : 'border-slate-200 bg-white text-slate-800'}`}
-          />
+          {showCheckFilter ? (
+            <input
+              value={checkQuery}
+              onChange={(event) => onCheckQuery(event.target.value)}
+              placeholder="Filter checks"
+              className={`w-40 rounded-lg border px-2.5 py-1.5 text-xs ${dark ? 'border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500' : 'border-slate-200 bg-white text-slate-800'}`}
+            />
+          ) : null}
           <button type="button" className={`rounded-lg border px-2 py-1.5 text-xs font-semibold ${tile}`} onClick={() => { const next = !dark; setDark(next); localStorage.setItem('udp_ops_theme', next ? 'dark' : 'light'); }}>
             {dark ? <Sun size={14} /> : <Moon size={14} />}
           </button>

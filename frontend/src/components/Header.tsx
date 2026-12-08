@@ -7,6 +7,7 @@ import {
   Workflow,
   ShieldCheck,
   Activity,
+  Bell,
   ListTodo,
   Settings as SettingsIcon,
   BarChart3,
@@ -48,7 +49,8 @@ export default function Header() {
   const canSettings = canChange(user, 'settings');
   const onRepush = location.pathname.startsWith('/transaction-repush');
   const onBillFeed =
-    location.pathname === '/dashboard' && /bill[\s_-]*feed/i.test(new URLSearchParams(location.search).get('category') || '');
+    (location.pathname === '/dashboard' || location.pathname === '/alert-states') &&
+    /bill[\s_-]*feed/i.test(new URLSearchParams(location.search).get('category') || '');
   const [openDb, setOpenDb] = useState(false);
   const [ocpLinks, setOcpLinks] = useState<Array<{ id: string; label: string; url: string; color?: string }>>([]);
   const [openRepushDb, setOpenRepushDb] = useState(false);
@@ -100,6 +102,12 @@ export default function Header() {
             label="Dashboard"
             active={location.pathname === '/dashboard' && !onBillFeed}
           />
+          <NavItem
+            to="/alert-states"
+            icon={<Bell size={16} />}
+            label="Alert States"
+            active={location.pathname === '/alert-states' && !onBillFeed}
+          />
           {showReco ? <NavItem to="/order-clearance" icon={<Layers size={16} />} label="Reco and Healing" /> : null}
           {showRepush ? <NavItem to="/transaction-repush" icon={<Repeat size={16} />} label="Transaction repush" /> : null}
           {showAutomation ? <NavItem to="/automation" icon={<Workflow size={16} />} label="AUTOMATION" /> : null}
@@ -110,7 +118,7 @@ export default function Header() {
 
         <div className="flex items-center gap-1.5 min-w-0 shrink">
           <NavItem
-            to="/dashboard?category=BILL_FEED"
+            to="/alert-states?category=BILL_FEED"
             icon={<BarChart3 size={16} />}
             label="Bill Feed"
             active={onBillFeed}
