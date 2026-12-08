@@ -453,7 +453,155 @@ function postViaCurl(url, body) {
   return next();
 }
 
+function relayEnvPath() {
+  const configured = String(process.env.UDP_TEAMS_RELAY_ENV || '').trim();
+  if (configured) return configured;
+  return path.join(__dirname, '..', '..', '..', 'github_relay.env');
+}
+
+function readRelayEnv() {
+  const text = fs.readFileSync(relayEnvPath(), 'utf8');
+  const env = {};
+  text.split(/\r?\n/).forEach((line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) return;
+    const eq = trimmed.indexOf('=');
+    if (eq < 1) return;
+    env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  });
+  return env;
+}
+
+function relayAlertName(payload, options) {
+  const named = options && options.alert;
+  const text = named || (payload && payload.text) || 'UDP Sanity alert';
+  return String(text).replace(/[\r\n"]/g, ' ').trim().slice(0, 80) || 'UDP Sanity alert';
+}
+
+function postViaGithub(payload, options) {
+  let saved;
+  try {
+    saved = readRelayEnv();
+  } catch (_) {
+    return Promise.reject(new Error('GitHub relay env file is missing'));
+  }
+  const token = String(saved.GITHUB_TOKEN || '').trim();
+  const owner = String(saved.GITHUB_OWNER || '').trim();
+  const repo = String(saved.GITHUB_REPO || 'udp-teams-relay').trim();
+  const branch = String(saved.GITHUB_BRANCH || 'main').trim();
+  if (!token || !owner || !repo) return Promise.reject(new Error('GitHub relay env is incomplete'));
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+    return Promise.reject(new Error('GitHub relay owner or repo is invalid'));
+  }
+  const cardB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+  const body = JSON.stringify({
+    ref: branch,
+    inputs: { card_b64: cardB64, alert: relayAlertName(payload, options) },
+  });
+  const endpoint = `https://api.github.com/repos/${owner}/${repo}/actions/workflows/udp-teams-webhook.yml/dispatches`;
+  const proxy = 'http://appproxy.airtel.com:4145';
+  const headerFile = path.join(path.dirname(relayEnvPath()), `.github-relay-hdr-${process.pid}`);
+  fs.writeFileSync(headerFile, `Authorization: Bearer ${token}\n`, { mode: 0o600 });
+  const args = [
+    '--silent',
+    '--show-error',
+    '--http1.1',
+    '--max-time', '25',
+    '--connect-timeout', '12',
+    '-x', proxy,
+    '-X', 'POST',
+    '-H', 'Accept: application/vnd.github+json',
+    '-H', 'Content-Type: application/json',
+    '-H', 'X-GitHub-Api-Version: 2022-11-28',
+    '-H', 'User-Agent: udp-sanity-dashboard',
+    '-H', `@${headerFile}`,
+    '--data-binary', '@-',
+    '-o', process.platform === 'win32' ? 'NUL' : '/dev/null',
+    '-w', '%{http_code}',
+    '--url', endpoint,
+  ];
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn('curl', args, {
+        windowsHide: true,
+        env: {
+          ...process.env,
+          http_proxy: proxy,
+          https_proxy: proxy,
+          HTTP_PROXY: proxy,
+          HTTPS_PROXY: proxy,
+        },
+      });
+    } catch (err) {
+      try { fs.unlinkSync(headerFile); } catch (_) { /* already removed */ }
+      reject(err);
+      return;
+    }
+    let out = '';
+    let errText = '';
+    const timer = setTimeout(() => {
+      child.kill();
+      try { fs.unlinkSync(headerFile); } catch (_) { /* already removed */ }
+      reject(new Error('GitHub relay timed out'));
+    }, 25000);
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      try { fs.unlinkSync(headerFile); } catch (_) { /* already removed */ }
+      if (error) reject(error);
+      else resolve(value);
+    };
+    child.on('error', (error) => {
+      if (error && error.code === 'ENOENT') {
+        const missing = new Error('no curl');
+        missing.code = 'ENOENT';
+        finish(missing);
+        return;
+      }
+      finish(error);
+    });
+    child.stdout.on('data', (chunk) => {
+      if (out.length < 20) out += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      if (errText.length < 300) errText += chunk;
+    });
+    child.on('close', () => {
+      const status = Number(String(out).trim());
+      if (status === 204) {
+        finish(null, { status: 204, via: 'github' });
+        return;
+      }
+      const leaked = /bearer|ghp_|github_pat_/i.test(errText);
+      finish(new Error(status ? `GitHub relay returned HTTP ${status}` : (leaked ? 'GitHub relay failed' : (errText.trim() || 'GitHub relay failed'))));
+    });
+    if (child.stdin) {
+      child.stdin.write(body);
+      child.stdin.end();
+    }
+  });
+}
+
+function relayFileReady() {
+  try {
+    fs.accessSync(relayEnvPath(), fs.constants.R_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function useGithubRelay() {
+  return String(process.env.UDP_TEAMS_VIA_GITHUB || '').trim() !== '0';
+}
+
+console.log('[teams] relay build ready');
+
 function postWebhook(url, payload, options) {
+  if (useGithubRelay()) {
+    console.log('[teams] delivery github relay');
+    return postViaGithub(payload, options);
+  }
   const clean = cleanWebhookUrl(url);
   const body = JSON.stringify(payload);
   return postViaCurl(clean, body).catch((err) => {
@@ -680,7 +828,9 @@ async function queueWebhookTest() {
     const result = await postWebhook(cfg.webhookUrl, testCard(cfg, clickTime(now)));
     job.state = 'accepted';
     job.httpStatus = result.status;
-    job.message = `Teams accepted the test (HTTP ${result.status}).${job.chat ? ` Check ${job.chat}.` : ' Check the chat.'}`;
+    job.message = result && result.via === 'github'
+      ? 'GitHub accepted the card (HTTP 204). It posts into UDP ALERT GROUP from the relay run.'
+      : `Teams accepted the test (HTTP ${result.status}).${job.chat ? ` Check ${job.chat}.` : ' Check the chat.'}`;
     job.updatedAt = new Date().toISOString();
     saveJob(job);
     console.log(`[teams-test] accepted HTTP ${result.status}`);
@@ -691,7 +841,7 @@ async function queueWebhookTest() {
     job.state = blocked ? 'queued' : 'failed';
     job.httpStatus = Number(err && err.status) || null;
     job.message = blocked
-      ? `${message} Left queued for a machine that can reach Teams.`
+      ? 'This server cannot open a direct connection to Teams. Add github_relay.env (chmod 600) with the GitHub token, deploy the relay build, and restart.'
       : message;
     job.updatedAt = new Date().toISOString();
     saveJob(job);

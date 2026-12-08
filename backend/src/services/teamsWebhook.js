@@ -592,11 +592,10 @@ function relayFileReady() {
 }
 
 function useGithubRelay() {
-  const flag = String(process.env.UDP_TEAMS_VIA_GITHUB || '').trim();
-  if (flag === '0') return false;
-  if (flag === '1') return true;
-  return relayFileReady();
+  return String(process.env.UDP_TEAMS_VIA_GITHUB || '').trim() !== '0';
 }
+
+console.log('[teams] relay build ready');
 
 function postWebhook(url, payload, options) {
   if (useGithubRelay()) {
