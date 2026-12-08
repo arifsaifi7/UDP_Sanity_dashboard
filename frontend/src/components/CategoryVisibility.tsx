@@ -413,7 +413,8 @@ export default function CategoryVisibility({
   const [query, setQuery] = useState('');
   const [bandFilter, setBandFilter] = useState<HealthBand | 'all'>('all');
   const [lobFilter, setLobFilter] = useState('all');
-  const [sortKey, setSortKey] = useState<'severity' | 'name' | 'age' | 'records'>('severity');
+  const billFeed = /bill[\s_-]*feed/i.test(category || '');
+  const [sortKey, setSortKey] = useState<'order' | 'severity' | 'name' | 'age' | 'records'>(billFeed ? 'order' : 'severity');
   const [records, setRecords] = useState<{ scenario: Scenario; slice: string } | null>(null);
   const [live, setLive] = useState<Record<string, { rows: Array<Record<string, unknown>>; graphRows: Array<Record<string, unknown>>; error: string; fetchedAt?: string }>>({});
   const [pendingIds, setPendingIds] = useState<string[]>([]);
@@ -449,6 +450,7 @@ export default function CategoryVisibility({
       if (sortKey === 'severity') return items;
       const copy = items.slice();
       copy.sort((a, b) => {
+        if (sortKey === 'order') return (Number(a.position) || 0) - (Number(b.position) || 0) || (a.name || '').localeCompare(b.name || '');
         if (sortKey === 'name') return (a.name || '').localeCompare(b.name || '');
         if (sortKey === 'age') return (resultAgeMs(b) ?? -1) - (resultAgeMs(a) ?? -1);
         return (recordCount(b) ?? -1) - (recordCount(a) ?? -1);
@@ -798,7 +800,8 @@ export default function CategoryVisibility({
               <option value="all">All LOBs</option>
               {lobs.map((lob) => <option key={lob} value={lob}>{lob}</option>)}
             </select>
-            <select className="input h-8 text-xs" value={sortKey} onChange={(event) => setSortKey(event.target.value as 'severity' | 'name' | 'age' | 'records')}>
+            <select className="input h-8 text-xs" value={sortKey} onChange={(event) => setSortKey(event.target.value as 'order' | 'severity' | 'name' | 'age' | 'records')}>
+              {billFeed ? <option value="order">Sort by saved order</option> : null}
               <option value="severity">Sort by severity</option>
               <option value="name">Sort by name</option>
               <option value="records">Sort by records</option>

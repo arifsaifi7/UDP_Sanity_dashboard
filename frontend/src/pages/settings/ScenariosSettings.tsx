@@ -180,10 +180,15 @@ function ColumnPick({
   );
 }
 
+function billFeedCategory(name: string) {
+  return /bill[\s_-]*feed/i.test(name || '');
+}
+
 export default function ScenariosSettings() {
   const [items, setItems] = useState<Scenario[]>([]);
   const [categoryOrder, setCategoryOrder] = useState<Record<string, number>>({});
   const [orderDraft, setOrderDraft] = useState<Record<string, string>>({});
+  const [queryOrderDraft, setQueryOrderDraft] = useState<Record<string, string>>({});
   const [orderBusy, setOrderBusy] = useState(false);
   const [openCat, setOpenCat] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -349,6 +354,9 @@ export default function ScenariosSettings() {
       const k = s.category || 'General';
       (g[k] = g[k] || []).push(s);
     });
+    Object.values(g).forEach((list) => {
+      list.sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0) || a.name.localeCompare(b.name));
+    });
     return g;
   }, [items]);
 
@@ -366,15 +374,40 @@ export default function ScenariosSettings() {
       const index = Math.round(Number(orderDraft[name] ?? categoryOrder[name] ?? position + 1));
       order[name] = Number.isFinite(index) && index > 0 ? index : position + 1;
     });
+    const queryItems: { id: string; position: number }[] = [];
+    categoryNames.forEach((name) => {
+      if (!billFeedCategory(name)) return;
+      const ranked = (grouped[name] || []).map((scenario, index) => {
+        const raw = queryOrderDraft[scenario.id];
+        const parsed = raw != null && raw !== '' ? Math.round(Number(raw)) : index + 1;
+        return {
+          id: scenario.id,
+          order: Number.isFinite(parsed) && parsed > 0 ? parsed : index + 1,
+          index,
+        };
+      });
+      ranked.sort((a, b) => a.order - b.order || a.index - b.index);
+      ranked.forEach((row, index) => queryItems.push({ id: row.id, position: index + 1 }));
+    });
     setOrderBusy(true);
     try {
       const response = await api.put<Record<string, number>>('/settings/category-order', order);
       const saved = response.data && typeof response.data === 'object' ? response.data : order;
       setCategoryOrder(saved);
       setOrderDraft(Object.fromEntries(Object.entries(saved).map(([name, index]) => [name, String(index)])));
-      toast.success('Category order saved');
+      if (queryItems.length) {
+        await api.post('/scenarios/reorder', { items: queryItems });
+        setItems((current) =>
+          current.map((item) => {
+            const hit = queryItems.find((row) => row.id === item.id);
+            return hit ? { ...item, position: hit.position } : item;
+          })
+        );
+        setQueryOrderDraft({});
+      }
+      toast.success('Order saved');
     } catch (e: any) {
-      toast.error(e?.response?.data?.error || 'Could not save the category order');
+      toast.error(e?.response?.data?.error || 'Could not save the order');
     } finally {
       setOrderBusy(false);
     }
@@ -389,7 +422,7 @@ export default function ScenariosSettings() {
               <BarChart3 size={18} /> Query Scenarios
             </div>
             <div className="text-xs text-slate-500 mt-1">
-              Each scenario is one widget on the dashboard. The number beside a category sets its place; lower numbers appear first.
+              Each scenario is one widget on the dashboard. The number beside a category sets its place. Inside Bill Feed, the Order column sets each query. Lower numbers appear first.
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -423,6 +456,7 @@ export default function ScenariosSettings() {
         {categoryNames.map((cat, position) => {
           const list = grouped[cat] || [];
           const open = openCat === cat;
+          const billFeed = billFeedCategory(cat);
           return (
           <div key={cat} className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-start gap-2">
             <input
@@ -461,6 +495,7 @@ export default function ScenariosSettings() {
               <table className="data w-full">
                 <thead>
                   <tr>
+                    {billFeed ? <th className="w-16 text-center">Order</th> : null}
                     <th>Name</th>
                     <th>Chart</th>
                     <th>Refresh</th>
@@ -470,8 +505,24 @@ export default function ScenariosSettings() {
                   </tr>
                 </thead>
                 <tbody>
-                  {list.map((s) => (
+                  {list.map((s, index) => (
                     <tr key={s.id}>
+                      {billFeed ? (
+                        <td className="w-16">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            className="input h-8 px-1 text-center text-slate-900"
+                            style={{ width: '3.25rem', minWidth: '3.25rem', maxWidth: '3.25rem' }}
+                            aria-label={`Order for ${s.name}`}
+                            value={queryOrderDraft[s.id] ?? String(index + 1)}
+                            onChange={(event) => {
+                              const digits = event.target.value.replace(/\D/g, '').slice(0, 3);
+                              setQueryOrderDraft((current) => ({ ...current, [s.id]: digits }));
+                            }}
+                          />
+                        </td>
+                      ) : null}
                       <td>
                         <div className="flex items-center gap-2">
                           <span

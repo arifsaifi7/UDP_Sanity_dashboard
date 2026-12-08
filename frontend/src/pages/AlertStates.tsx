@@ -302,9 +302,12 @@ export default function AlertStates() {
 
   const filtered = useMemo(() => {
     const inCategory = category ? scenarios.filter((item) => item.category === category) : [];
+    const ordered = isBillFeed(category)
+      ? [...inCategory].sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0) || a.name.localeCompare(b.name))
+      : inCategory;
     const needle = checkQuery.trim().toLowerCase();
-    if (!needle) return inCategory;
-    return inCategory.filter((item) => `${item.name} ${item.category || ''} ${item.lob || ''}`.toLowerCase().includes(needle));
+    if (!needle) return ordered;
+    return ordered.filter((item) => `${item.name} ${item.category || ''} ${item.lob || ''}`.toLowerCase().includes(needle));
   }, [scenarios, category, checkQuery]);
 
   const focusId = searchParams.get('focus');
