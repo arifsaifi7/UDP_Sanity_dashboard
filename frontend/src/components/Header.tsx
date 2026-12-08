@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
+  LayoutDashboard,
   Layers,
   Repeat,
   Workflow,
   ShieldCheck,
   Activity,
-  Bell,
   ListTodo,
   Settings as SettingsIcon,
-  BarChart3,
   ChevronDown,
   ExternalLink,
   LogOut,
@@ -96,16 +95,10 @@ export default function Header() {
 
         <nav className="flex-1 min-w-0 flex items-center justify-center gap-0.5">
           <NavItem
-            to="/alert-states?category=BILL_FEED"
-            icon={<BarChart3 size={16} />}
-            label="Bill Feed"
-            active={onBillFeed}
-          />
-          <NavItem
-            to="/alert-states"
-            icon={<Bell size={16} />}
-            label="Alert States"
-            active={location.pathname === '/alert-states' && !onBillFeed}
+            to="/dashboard"
+            icon={<LayoutDashboard size={16} />}
+            label="Dashboard"
+            active={location.pathname === '/dashboard' && !onBillFeed}
           />
           {showReco ? <NavItem to="/order-clearance" icon={<Layers size={16} />} label="Reco and Healing" /> : null}
           {showRepush ? <NavItem to="/transaction-repush" icon={<Repeat size={16} />} label="Transaction repush" /> : null}

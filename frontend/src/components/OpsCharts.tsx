@@ -14,7 +14,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { Scenario } from '../lib/types';
-import { tallyBands } from './CategoryVisibility';
+import { gradeScenario, tallyBands } from './CategoryVisibility';
 
 const BAND_COLOR: Record<string, string> = {
   healthy: '#34d399',
@@ -46,14 +46,7 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
     { name: 'Not graded', key: 'ungraded', value: counts.ungraded },
   ];
   const bandSlices = bandRows.filter((slice) => slice.value > 0);
-  const categoryBars = useMemo(() => {
-    const names = [...new Set(scenarios.map((scenario) => scenario.category || 'General'))];
-    return names.map((name) => {
-      const members = scenarios.filter((scenario) => (scenario.category || 'General') === name);
-      const band = tallyBands(members);
-      return { name, healthy: band.healthy, warning: band.warning, critical: band.critical, ungraded: band.ungraded };
-    }).sort((a, b) => b.critical - a.critical || b.warning - a.warning || a.name.localeCompare(b.name));
-  }, [scenarios]);
+  const movementTrends = useMemo(() => movementTrendSummary(scenarios), [scenarios]);
   const lobBars = useMemo(() => {
     const names = [...new Set(scenarios.map((scenario) => (scenario.lob || '').trim()).filter(Boolean))];
     return names.map((name) => {
@@ -62,7 +55,7 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
       return { name, healthy: band.healthy, warning: band.warning, critical: band.critical };
     }).slice(0, 6);
   }, [scenarios]);
-  const openCategory = (name: string) => navigate(`/alert-states?category=${encodeURIComponent(name)}`);
+  const openTrend = (category: string) => navigate(`/alert-states?category=${encodeURIComponent(category || 'Trend')}`);
   const alertHours = useMemo(() => {
     const origin = new Date();
     origin.setMinutes(0, 0, 0);
@@ -134,30 +127,35 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
       </div>
       <div className={`rounded-xl border p-2 ${panel}`}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <div className="text-[11px] font-semibold">Category pressure</div>
-          <div className={`text-[10px] ${muted}`}>{categoryBars.length} categories</div>
+          <div className="text-[11px] font-semibold">Unbarring Resumption status</div>
+          <div className={`text-[10px] ${muted}`}>Unbarring / Resumption trends</div>
         </div>
-        {categoryBars.length ? (
-          <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
-            {categoryBars.map((row) => {
-              const total = row.healthy + row.warning + row.critical + row.ungraded || 1;
-              return (
-                <button key={row.name} type="button" className="block w-full text-left" onClick={() => openCategory(row.name)}>
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="truncate font-semibold">{row.name}</span>
-                    <span className={muted}>{row.critical} critical · {row.warning} warning · {row.healthy} healthy</span>
-                  </div>
-                  <div className={`mt-0.5 flex h-2 overflow-hidden rounded-full ${dark ? 'bg-white/10' : 'bg-slate-200'}`}>
-                    <div style={{ width: `${(row.healthy / total) * 100}%`, background: '#34d399' }} />
-                    <div style={{ width: `${(row.warning / total) * 100}%`, background: '#fbbf24' }} />
-                    <div style={{ width: `${(row.critical / total) * 100}%`, background: '#fb7185' }} />
-                    <div style={{ width: `${(row.ungraded / total) * 100}%`, background: '#94a3b8' }} />
-                  </div>
-                </button>
-              );
-            })}
+        {movementTrends.some((group) => group.items.length) ? (
+          <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
+            {movementTrends.map((group) => (
+              <div key={group.title}>
+                <div className="text-[10px] font-bold uppercase tracking-wide text-sky-300">{group.title}</div>
+                {group.items.length === 0 ? <div className={`text-[10px] ${muted}`}>No {group.title.toLowerCase()} trend saved.</div> : group.items.map((item) => {
+                  const peak = Math.max(...item.points.map((point) => point.value), 1);
+                  const tone = item.band === 'critical' ? 'text-rose-300' : item.band === 'warning' ? 'text-amber-300' : item.band === 'healthy' ? 'text-emerald-300' : muted;
+                  return (
+                    <button key={item.id} type="button" className="mt-1 block w-full text-left" onClick={() => openTrend(item.category)}>
+                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                        <span className="truncate font-semibold">{item.name}</span>
+                        <span className={tone}>{item.latest == null ? 'No points' : item.latest.toLocaleString()}{item.delta == null ? '' : ` ${item.delta > 0 ? '↑' : item.delta < 0 ? '↓' : '·'}${Math.abs(item.delta).toLocaleString()}`}</span>
+                      </div>
+                      <div className="mt-0.5 flex h-6 items-end gap-px">
+                        {item.points.slice(-16).map((point, index) => (
+                          <div key={`${point.label}-${index}`} className="min-w-0 flex-1 rounded-sm bg-sky-400/80" style={{ height: `${Math.max(8, Math.round((point.value / peak) * 100))}%` }} title={`${point.label}: ${point.value}`} />
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
-        ) : <div className={`flex h-36 items-center text-xs ${muted}`}>No categories yet.</div>}
+        ) : <div className={`flex h-36 items-center text-xs ${muted}`}>No Unbarring or Resumption trend is saved.</div>}
       </div>
       <div className={`rounded-xl border p-2 ${panel}`}>
         <div className="mb-1 text-[11px] font-semibold">Alerts, last 12 hours</div>
@@ -174,4 +172,57 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
       </div>
     </div>
   );
+}
+
+function movementTrendSummary(scenarios: Scenario[]) {
+  const matched = scenarios.filter((scenario) => {
+    const text = `${scenario.name || ''} ${scenario.status_row || ''}`;
+    if (!/unbarr|resum/i.test(text)) return false;
+    const category = String(scenario.category || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return /^trend$/i.test(category) || /trend/i.test(scenario.name || '');
+  });
+  return (['Unbarring', 'Resumption'] as const).map((title) => ({
+    title,
+    items: matched
+      .filter((scenario) => {
+        const text = `${scenario.name || ''} ${scenario.status_row || ''}`;
+        if (title === 'Unbarring') return /unbarr/i.test(text);
+        return /resum/i.test(text) && !/unbarr/i.test(text);
+      })
+      .map((scenario) => {
+        const points = trendPoints(scenario);
+        const latest = points.length ? points[points.length - 1].value : null;
+        const previous = points.length > 1 ? points[points.length - 2].value : null;
+        return {
+          id: scenario.id,
+          name: scenario.name,
+          category: scenario.category || 'Trend',
+          band: gradeScenario(scenario),
+          points,
+          latest,
+          delta: latest != null && previous != null ? latest - previous : null,
+        };
+      }),
+  }));
+}
+
+function trendPoints(scenario: Scenario) {
+  const rows = scenario.snapshot?.graphRows?.length ? scenario.snapshot.graphRows : scenario.snapshot?.rows || [];
+  if (!rows.length) return [] as Array<{ label: string; value: number }>;
+  const keys = Object.keys(rows[0] || {});
+  const hourKeys = keys.filter((key) => /^H\d{1,2}$/i.test(key)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (hourKeys.length >= 2) {
+    return hourKeys.map((key) => ({
+      label: key,
+      value: rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0),
+    }));
+  }
+  const valueName = String(scenario.value_field || 'VALUE');
+  const labelName = String(scenario.label_field || 'LABEL');
+  const valueKey = keys.find((key) => key.toUpperCase() === valueName.toUpperCase());
+  const labelKey = keys.find((key) => key.toUpperCase() === labelName.toUpperCase()) || keys.find((key) => key !== valueKey) || keys[0];
+  if (!valueKey) return [];
+  return rows
+    .map((row) => ({ label: String(row[labelKey] ?? ''), value: Number(row[valueKey]) }))
+    .filter((point) => Number.isFinite(point.value));
 }

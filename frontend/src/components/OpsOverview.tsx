@@ -88,6 +88,11 @@ function age(date: Date | null) {
   return `${hours} hr ago`;
 }
 
+function isNocAlertCategory(category?: string) {
+  const name = String(category || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^noc alert$/i.test(name);
+}
+
 function latestFetch(scenarios: Scenario[]) {
   let latest = 0;
   scenarios.forEach((scenario) => {
@@ -236,11 +241,15 @@ export default function OpsOverview({
   }, [connectionName, counts, attention, failed, graded]);
 
   const recent = alerts.slice(0, 6);
-  const brief = useMemo(() => nocBrief(scenarios), [scenarios]);
+  const nocScenarios = useMemo(
+    () => scenarios.filter((scenario) => isNocAlertCategory(scenario.category)),
+    [scenarios]
+  );
+  const brief = useMemo(() => nocBrief(nocScenarios), [nocScenarios]);
   const categoryBrief = useMemo(() => {
-    const names = [...new Set(scenarios.map((scenario) => scenario.category || 'General'))];
+    const names = [...new Set(nocScenarios.map((scenario) => scenario.category || 'NOC ALERT'))];
     return names.map((name) => {
-      const members = scenarios.filter((scenario) => (scenario.category || 'General') === name);
+      const members = nocScenarios.filter((scenario) => (scenario.category || 'NOC ALERT') === name);
       const band = tallyBands(members);
       const flagged = members
         .filter((scenario) => {
@@ -251,7 +260,7 @@ export default function OpsOverview({
         .sort((a, b) => (a.band === b.band ? a.name.localeCompare(b.name) : a.band === 'critical' ? -1 : 1));
       return { name, ...band, flagged };
     }).sort((a, b) => b.critical - a.critical || b.warning - a.warning || a.name.localeCompare(b.name));
-  }, [scenarios]);
+  }, [nocScenarios]);
 
   const acknowledge = async (row: AlertRow) => {
     try {
@@ -381,21 +390,21 @@ export default function OpsOverview({
           <div>
             <div className="text-xs font-bold">NOC alert summary</div>
             <div className={`text-[11px] ${muted}`}>
-              {brief.healthPct == null ? 'No graded check yet' : `${brief.healthPct}% of graded checks are healthy`}
+              {nocScenarios.length === 0 ? 'No NOC alert check is loaded' : brief.healthPct == null ? 'No graded NOC alert yet' : `${brief.healthPct}% of graded NOC alerts are healthy`}
               {' · '}
               {brief.healReady} critical check{brief.healReady === 1 ? '' : 's'} can open records
               {' · '}
               Oldest result {brief.oldestLabel}
             </div>
           </div>
-          <button type="button" className="text-[11px] font-semibold text-sky-300" onClick={() => navigate('/alert-states')}>Open Alert States</button>
+          <button type="button" className="text-[11px] font-semibold text-sky-300" onClick={() => navigate(nocScenarios[0]?.category ? `/alert-states?category=${encodeURIComponent(nocScenarios[0].category)}` : '/alert-states')}>Open Alert States</button>
         </div>
         <div className={`mb-2 grid gap-2 text-[11px] md:grid-cols-3 ${muted}`}>
           <div>Critical {brief.counts.critical} · Warning {brief.counts.warning} · Healthy {brief.counts.healthy}</div>
           <div>Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing}</div>
           <div>Over 1 hr {brief.buckets.stale} · No timestamp {brief.buckets.unknown}</div>
         </div>
-        {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No checks loaded.</div> : (
+        {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No NOC alert check is loaded.</div> : (
           <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
             {categoryBrief.map((row) => {
               const total = row.healthy + row.warning + row.critical + row.ungraded || 1;
