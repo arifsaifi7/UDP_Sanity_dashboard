@@ -184,6 +184,20 @@ function billFeedCategory(name: string) {
   return /bill[\s_-]*feed/i.test(name || '');
 }
 
+function billFeedPlacements(list: Scenario[], draft: Record<string, string>) {
+  const ranked = list.map((scenario, index) => {
+    const raw = draft[scenario.id];
+    const parsed = raw != null && raw !== '' ? Math.round(Number(raw)) : index + 1;
+    return {
+      id: scenario.id,
+      order: Number.isFinite(parsed) && parsed > 0 ? parsed : index + 1,
+      index,
+    };
+  });
+  ranked.sort((a, b) => a.order - b.order || a.index - b.index);
+  return ranked.map((row, index) => ({ id: row.id, position: index + 1 }));
+}
+
 export default function ScenariosSettings() {
   const [items, setItems] = useState<Scenario[]>([]);
   const [categoryOrder, setCategoryOrder] = useState<Record<string, number>>({});
@@ -374,21 +388,9 @@ export default function ScenariosSettings() {
       const index = Math.round(Number(orderDraft[name] ?? categoryOrder[name] ?? position + 1));
       order[name] = Number.isFinite(index) && index > 0 ? index : position + 1;
     });
-    const queryItems: { id: string; position: number }[] = [];
-    categoryNames.forEach((name) => {
-      if (!billFeedCategory(name)) return;
-      const ranked = (grouped[name] || []).map((scenario, index) => {
-        const raw = queryOrderDraft[scenario.id];
-        const parsed = raw != null && raw !== '' ? Math.round(Number(raw)) : index + 1;
-        return {
-          id: scenario.id,
-          order: Number.isFinite(parsed) && parsed > 0 ? parsed : index + 1,
-          index,
-        };
-      });
-      ranked.sort((a, b) => a.order - b.order || a.index - b.index);
-      ranked.forEach((row, index) => queryItems.push({ id: row.id, position: index + 1 }));
-    });
+    const queryItems = categoryNames.flatMap((name) =>
+      billFeedCategory(name) ? billFeedPlacements(grouped[name] || [], queryOrderDraft) : []
+    );
     setOrderBusy(true);
     try {
       const response = await api.put<Record<string, number>>('/settings/category-order', order);
@@ -413,6 +415,37 @@ export default function ScenariosSettings() {
     }
   };
 
+  const saveBillQueryOrder = async () => {
+    const queryItems = categoryNames.flatMap((name) =>
+      billFeedCategory(name) ? billFeedPlacements(grouped[name] || [], queryOrderDraft) : []
+    );
+    if (!queryItems.length || orderBusy) return;
+    const changed = queryItems.some((row) => {
+      const item = items.find((entry) => entry.id === row.id);
+      return Number(item?.position) !== row.position;
+    });
+    if (!changed) {
+      setQueryOrderDraft({});
+      return;
+    }
+    setOrderBusy(true);
+    try {
+      await api.post('/scenarios/reorder', { items: queryItems });
+      setItems((current) =>
+        current.map((item) => {
+          const hit = queryItems.find((row) => row.id === item.id);
+          return hit ? { ...item, position: hit.position } : item;
+        })
+      );
+      setQueryOrderDraft({});
+      toast.success('Bill Feed order saved');
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || 'Could not save the Bill Feed order');
+    } finally {
+      setOrderBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="card p-5">
@@ -422,7 +455,7 @@ export default function ScenariosSettings() {
               <BarChart3 size={18} /> Query Scenarios
             </div>
             <div className="text-xs text-slate-500 mt-1">
-              Each scenario is one widget on the dashboard. The number beside a category sets its place. Inside Bill Feed, the Order column sets each query. Lower numbers appear first.
+              Each scenario is one widget on the dashboard. The number beside a category sets its place. Inside Bill Feed, type an order and the query moves; leaving the box saves it. Lower numbers appear first.
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -457,6 +490,17 @@ export default function ScenariosSettings() {
           const list = grouped[cat] || [];
           const open = openCat === cat;
           const billFeed = billFeedCategory(cat);
+          const billRanks = new Map(list.map((scenario, index) => [scenario.id, index + 1]));
+          const billOrder = (scenario: Scenario) => {
+            const raw = queryOrderDraft[scenario.id];
+            const parsed = raw != null && raw !== '' ? Math.round(Number(raw)) : billRanks.get(scenario.id) || 1;
+            return Number.isFinite(parsed) && parsed > 0 ? parsed : billRanks.get(scenario.id) || 1;
+          };
+          const viewList = billFeed
+            ? [...list].sort(
+                (a, b) => billOrder(a) - billOrder(b) || (billRanks.get(a.id) || 0) - (billRanks.get(b.id) || 0)
+              )
+            : list;
           return (
           <div key={cat} className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-start gap-2">
             <input
@@ -505,7 +549,7 @@ export default function ScenariosSettings() {
                   </tr>
                 </thead>
                 <tbody>
-                  {list.map((s, index) => (
+                  {viewList.map((s) => (
                     <tr key={s.id}>
                       {billFeed ? (
                         <td className="w-16">
@@ -515,10 +559,13 @@ export default function ScenariosSettings() {
                             className="input h-8 px-1 text-center text-slate-900"
                             style={{ width: '3.25rem', minWidth: '3.25rem', maxWidth: '3.25rem' }}
                             aria-label={`Order for ${s.name}`}
-                            value={queryOrderDraft[s.id] ?? String(index + 1)}
+                            value={queryOrderDraft[s.id] ?? String(billRanks.get(s.id) || 1)}
                             onChange={(event) => {
                               const digits = event.target.value.replace(/\D/g, '').slice(0, 3);
                               setQueryOrderDraft((current) => ({ ...current, [s.id]: digits }));
+                            }}
+                            onBlur={() => {
+                              if (!orderBusy) void saveBillQueryOrder();
                             }}
                           />
                         </td>
