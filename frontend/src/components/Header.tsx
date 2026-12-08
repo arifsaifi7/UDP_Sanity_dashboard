@@ -34,8 +34,11 @@ export default function Header() {
   const { theme } = useTheme();
   const savedName = (theme.appName || '').trim();
   const productName =
-    !savedName || savedName === 'UDP PLATFORM' || /sanity dashboard/i.test(savedName)
-      ? 'UDP UNIFIED DUNNING PLATFORM'
+    !savedName ||
+    savedName === 'UDP PLATFORM' ||
+    savedName === 'UDP UNIFIED DUNNING PLATFORM' ||
+    /sanity dashboard/i.test(savedName)
+      ? 'UNIFIED DUNNING PLATFORM'
       : savedName;
   const navigate = useNavigate();
   const location = useLocation();
