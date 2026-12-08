@@ -33,6 +33,11 @@ export default function Header() {
   const { active, connections, setActive, repushConnection, setRepushId } = useConnections();
   const { user, logout } = useAuth();
   const { theme } = useTheme();
+  const savedName = (theme.appName || '').trim();
+  const productName =
+    !savedName || savedName === 'UDP PLATFORM' || /sanity dashboard/i.test(savedName)
+      ? 'UDP UNIFIED DUNNING PLATFORM'
+      : savedName;
   const navigate = useNavigate();
   const location = useLocation();
   const admin = isAdmin(user);
@@ -72,7 +77,7 @@ export default function Header() {
       }}
     >
       <div className="w-full min-w-0 flex items-center gap-2 px-3 h-16">
-        <div className="flex items-center gap-2 min-w-0 max-w-[22rem] shrink">
+        <div className="flex items-center gap-2 min-w-0 max-w-[34rem] shrink">
           <img src="/assets/amdocs-logo.png" alt="brand" className="h-8 w-8 shrink-0" />
           <span
             className="min-w-0 truncate font-bold tracking-wide text-lg uppercase bg-clip-text text-transparent"
@@ -82,9 +87,9 @@ export default function Header() {
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
             }}
-            title={theme.appName || 'UDP PLATFORM'}
+            title={productName}
           >
-            {theme.appName || 'UDP PLATFORM'}
+            {productName}
           </span>
         </div>
 

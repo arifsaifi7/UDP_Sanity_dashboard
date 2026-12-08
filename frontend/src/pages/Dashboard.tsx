@@ -8,6 +8,7 @@ import type { Scenario } from '../lib/types';
 import Widget from '../components/Widget';
 import SanityBoard from '../components/SanityBoard';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
+import ExecutiveStrip from '../components/ExecutiveStrip';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -404,6 +405,10 @@ export default function Dashboard() {
           ) : null}
         </div>
       </div>
+
+      {!lookupOpen ? (
+        <ExecutiveStrip scenarios={scenarios} refreshKey={nonce} connectionName={active?.name || null} />
+      ) : null}
 
       <div className="flex flex-1 min-h-0 gap-4">
       <aside className="w-72 shrink-0 min-h-0 overflow-y-auto pretty-scroll pr-1 flex flex-col">

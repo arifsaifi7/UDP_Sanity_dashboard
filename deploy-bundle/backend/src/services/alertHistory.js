@@ -31,7 +31,7 @@ function listAlerts(limit = 300) {
   const size = Math.min(500, Math.max(1, Number(limit) || 300));
   return db.prepare(
     `SELECT id, created_at, scenario_id, scenario_name, category, level, channel, status,
-            subject, body, recipients, detail, value
+            subject, body, recipients, detail, value, acknowledged_by, acknowledged_at, resolved_at
      FROM alert_history
      ORDER BY created_at DESC
      LIMIT ?`
@@ -50,4 +50,17 @@ function updateAlert(id, status, detail) {
   );
 }
 
-module.exports = { recordAlert, listAlerts, getAlert, updateAlert };
+function acknowledgeAlert(id, actor) {
+  const now = new Date().toISOString();
+  const name = String(actor || 'operator').slice(0, 80);
+  db.prepare('UPDATE alert_history SET acknowledged_by = ?, acknowledged_at = ? WHERE id = ?').run(name, now, id);
+  return getAlert(id);
+}
+
+function resolveAlert(id) {
+  const now = new Date().toISOString();
+  db.prepare('UPDATE alert_history SET resolved_at = ? WHERE id = ?').run(now, id);
+  return getAlert(id);
+}
+
+module.exports = { recordAlert, listAlerts, getAlert, updateAlert, acknowledgeAlert, resolveAlert };

@@ -1,6 +1,6 @@
 const express = require('express');
 const { authRequired } = require('../middleware/auth');
-const { listAlerts, getAlert, recordAlert } = require('../services/alertHistory');
+const { listAlerts, getAlert, recordAlert, acknowledgeAlert, resolveAlert } = require('../services/alertHistory');
 const { publicStatus, sendStoredMail } = require('../services/emailAlert');
 const { retryAlertDelivery } = require('../services/teamsWebhook');
 
@@ -19,6 +19,22 @@ router.post('/:id/retry', (req, res) => {
   } catch (e) {
     res.status(400).json({ error: e.message || 'Could not queue the alert' });
   }
+});
+
+function actorName(user) {
+  return (user && (user.full_name || user.username)) || 'operator';
+}
+
+router.post('/:id/acknowledge', (req, res) => {
+  const row = getAlert(req.params.id);
+  if (!row) return res.status(404).json({ error: 'That alert is not in the history' });
+  res.json(acknowledgeAlert(row.id, actorName(req.user)));
+});
+
+router.post('/:id/resolve', (req, res) => {
+  const row = getAlert(req.params.id);
+  if (!row) return res.status(404).json({ error: 'That alert is not in the history' });
+  res.json(resolveAlert(row.id));
 });
 
 router.post('/:id/email', async (req, res) => {

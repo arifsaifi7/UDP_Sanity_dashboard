@@ -508,6 +508,9 @@ CREATE TABLE IF NOT EXISTS sanity_queries (
     value TEXT,
     payload TEXT
   )`);
+  try { db.exec('ALTER TABLE alert_history ADD COLUMN acknowledged_by TEXT'); } catch (_) {}
+  try { db.exec('ALTER TABLE alert_history ADD COLUMN acknowledged_at TEXT'); } catch (_) {}
+  try { db.exec('ALTER TABLE alert_history ADD COLUMN resolved_at TEXT'); } catch (_) {}
   try {
     const copied = db.prepare('SELECT value FROM settings WHERE key = ?').get('email_criteria_copied');
     if (!copied) {
