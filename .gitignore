@@ -17,4 +17,7 @@ query.txt
 **/bin/ffmpeg
 tools/teams-sender.log
 tools/reach.txt
+github_relay.env
+.github-relay-hdr-*
+*.bak-*
 .DS_Store
