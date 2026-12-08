@@ -194,10 +194,6 @@ function namedColumn(keys: string[], wanted?: string | null) {
   return keys.find((key) => key.toUpperCase() === name.toUpperCase()) || '';
 }
 
-function isPip(scenario: Scenario) {
-  return /pip/i.test(scenario.name || '');
-}
-
 function thresholdLines(scenario: Scenario) {
   const warn = scenario.threshold_warning;
   const crit = scenario.threshold_critical;
@@ -235,7 +231,7 @@ function graphSlices(scenario: Scenario): SlicePart[] | null {
     if (!label || !Number.isFinite(value) || /^total$/i.test(label)) return;
     merged.set(label, (merged.get(label) || 0) + value);
   });
-  const lines = isPip(scenario) ? thresholdLines(scenario) : null;
+  const lines = thresholdLines(scenario);
   const parts = Array.from(merged.entries()).map(([label, value], index) => ({
     label,
     value,
@@ -795,7 +791,7 @@ export default function CategoryVisibility({
             <div className="text-sm font-semibold text-slate-900">Checks</div>
             <div className="text-[11px] text-slate-500">{checks.length} of {scenarios.length}</div>
           </div>
-          {checks.some((item) => isPip(item) && thresholdLines(item)) ? (
+          {checks.some((item) => thresholdLines(item) && graphSlices(item)) ? (
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-600" /> Within threshold</span>
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> Near threshold</span>
@@ -877,7 +873,7 @@ export default function CategoryVisibility({
                       {segments ? (
                         <StatusSegmentBar data={segments} blink={blinking.has(scenario.id)} onOpen={(label) => openRecords(scenario, label)} />
                       ) : slices ? (
-                        <SliceBar parts={slices} threshold={isPip(scenario) ? thresholdLines(scenario)?.threshold ?? null : null} onOpen={(label) => openRecords(scenario, label)} />
+                        <SliceBar parts={slices} threshold={thresholdLines(scenario)?.threshold ?? null} onOpen={(label) => openRecords(scenario, label)} />
                       ) : (
                         <DistributionBar split={split} />
                       )}
