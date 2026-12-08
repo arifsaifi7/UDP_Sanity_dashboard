@@ -318,6 +318,12 @@ export default function AlertStates() {
   }, [focusId, focusCategory, category]);
 
   useEffect(() => {
+    if (!focusCategory || isBillFeed(focusCategory)) return;
+    if (!sidebarCategories.includes(focusCategory) || focusCategory === category) return;
+    setCategory(focusCategory);
+  }, [focusCategory, sidebarCategories, category]);
+
+  useEffect(() => {
     if (focusId || !focusCategory || !isBillFeed(focusCategory)) return;
     const match = scenarios.find((item) => isBillFeed(item.category));
     if (match?.category) setCategory(match.category);

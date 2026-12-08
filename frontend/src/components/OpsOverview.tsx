@@ -237,6 +237,21 @@ export default function OpsOverview({
 
   const recent = alerts.slice(0, 6);
   const brief = useMemo(() => nocBrief(scenarios), [scenarios]);
+  const categoryBrief = useMemo(() => {
+    const names = [...new Set(scenarios.map((scenario) => scenario.category || 'General'))];
+    return names.map((name) => {
+      const members = scenarios.filter((scenario) => (scenario.category || 'General') === name);
+      const band = tallyBands(members);
+      const flagged = members
+        .filter((scenario) => {
+          const grade = gradeScenario(scenario);
+          return grade === 'critical' || grade === 'warning';
+        })
+        .map((scenario) => ({ name: scenario.name, band: gradeScenario(scenario) }))
+        .sort((a, b) => (a.band === b.band ? a.name.localeCompare(b.name) : a.band === 'critical' ? -1 : 1));
+      return { name, ...band, flagged };
+    }).sort((a, b) => b.critical - a.critical || b.warning - a.warning || a.name.localeCompare(b.name));
+  }, [scenarios]);
 
   const acknowledge = async (row: AlertRow) => {
     try {
@@ -335,7 +350,7 @@ export default function OpsOverview({
           <div className="mt-2 text-sm font-semibold">{connectionName ? connectionName : 'Not selected'}</div>
           <div className={`mt-1 text-[11px] ${muted}`}>{withResult} of {scenarios.length} checks have a result. Sessions, tablespace, and CPU are not collected.</div>
         </article>
-        <article className={`rounded-xl border p-3 ${panel}`}>
+        <button type="button" className={`rounded-xl border p-3 text-left transition hover:brightness-110 ${panel}`} onClick={() => navigate('/solace')}>
           <div className="flex items-center gap-1.5 text-xs font-bold"><Boxes size={14} className="text-violet-300" /> Solace</div>
           {solaceError ? <div className={`mt-2 text-[11px] ${muted}`}>{solaceError}</div> : (
             <>
@@ -343,12 +358,12 @@ export default function OpsOverview({
               <div className={`mt-1 text-[11px] ${muted}`}>{solace?.vpns?.length || 0} VPNs · {queueCount} queues · {waitingMessages.toLocaleString()} messages · spool {maxSpool == null ? '—' : `${Math.round(maxSpool)}%`}</div>
             </>
           )}
-        </article>
-        <article className={`rounded-xl border p-3 ${panel}`}>
+        </button>
+        <button type="button" className={`rounded-xl border p-3 text-left transition hover:brightness-110 ${panel}`} onClick={() => navigate('/order-clearance')}>
           <div className="flex items-center gap-1.5 text-xs font-bold"><Workflow size={14} className="text-emerald-300" /> Workflows</div>
           <div className="mt-2 text-sm font-semibold">{running} running · {failed} failed</div>
           <div className={`mt-1 text-[11px] ${muted}`}>{jobsError || `${enabledJobs} enabled clearance workflows. Host process health is not collected.`}</div>
-        </article>
+        </button>
         <article className={`rounded-xl border p-3 ${panel}`}>
           <div className="flex items-center gap-1.5 text-xs font-bold"><Activity size={14} className="text-orange-300" /> Cluster links</div>
           {ocpLinks.length ? (
@@ -375,14 +390,41 @@ export default function OpsOverview({
           </div>
           <button type="button" className="text-[11px] font-semibold text-sky-300" onClick={() => navigate('/alert-states')}>Open Alert States</button>
         </div>
-        <div className="grid gap-2 md:grid-cols-4">
-          <div className={`text-[11px] ${muted}`}>Critical {brief.counts.critical} · Warning {brief.counts.warning} · Healthy {brief.counts.healthy}</div>
-          <div className={`text-[11px] ${muted}`}>Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing}</div>
-          <div className={`text-[11px] ${muted}`}>Over 1 hr {brief.buckets.stale} · No timestamp {brief.buckets.unknown}</div>
-          <div className={`truncate text-[11px] ${muted}`} title={brief.critical.join(', ')}>
-            {brief.critical.length ? brief.critical.slice(0, 3).join(' · ') : 'No critical check'}
-          </div>
+        <div className={`mb-2 grid gap-2 text-[11px] md:grid-cols-3 ${muted}`}>
+          <div>Critical {brief.counts.critical} · Warning {brief.counts.warning} · Healthy {brief.counts.healthy}</div>
+          <div>Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing}</div>
+          <div>Over 1 hr {brief.buckets.stale} · No timestamp {brief.buckets.unknown}</div>
         </div>
+        {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No checks loaded.</div> : (
+          <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
+            {categoryBrief.map((row) => {
+              const total = row.healthy + row.warning + row.critical + row.ungraded || 1;
+              return (
+                <button
+                  key={row.name}
+                  type="button"
+                  className={`rounded-lg border px-2 py-1.5 text-left ${dark ? 'border-white/10 hover:bg-white/5' : 'border-slate-200 hover:bg-white'}`}
+                  onClick={() => navigate(`/alert-states?category=${encodeURIComponent(row.name)}`)}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                    <span className="truncate">{row.name}</span>
+                    <span className={row.critical ? 'text-rose-300' : row.warning ? 'text-amber-300' : muted}>
+                      {row.critical ? `${row.critical} critical` : row.warning ? `${row.warning} warning` : 'Healthy'}
+                    </span>
+                  </div>
+                  <div className={`mt-1 flex h-1.5 overflow-hidden rounded-full ${dark ? 'bg-white/10' : 'bg-slate-200'}`}>
+                    <div style={{ width: `${(row.healthy / total) * 100}%`, background: '#34d399' }} />
+                    <div style={{ width: `${(row.warning / total) * 100}%`, background: '#fbbf24' }} />
+                    <div style={{ width: `${(row.critical / total) * 100}%`, background: '#fb7185' }} />
+                  </div>
+                  <div className={`mt-1 truncate text-[10px] ${muted}`} title={row.flagged.map((item) => item.name).join(', ')}>
+                    {row.flagged.length ? row.flagged.map((item) => item.name).join(' · ') : 'No critical or warning check'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="mt-3 grid gap-2 lg:grid-cols-[1.3fr_1fr]">

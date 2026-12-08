@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
   Layers,
   Repeat,
   Workflow,
@@ -97,10 +96,10 @@ export default function Header() {
 
         <nav className="flex-1 min-w-0 flex items-center justify-center gap-0.5">
           <NavItem
-            to="/dashboard"
-            icon={<LayoutDashboard size={16} />}
-            label="Dashboard"
-            active={location.pathname === '/dashboard' && !onBillFeed}
+            to="/alert-states?category=BILL_FEED"
+            icon={<BarChart3 size={16} />}
+            label="Bill Feed"
+            active={onBillFeed}
           />
           <NavItem
             to="/alert-states"
@@ -117,12 +116,6 @@ export default function Header() {
         </nav>
 
         <div className="flex items-center gap-1.5 min-w-0 shrink">
-          <NavItem
-            to="/alert-states?category=BILL_FEED"
-            icon={<BarChart3 size={16} />}
-            label="Bill Feed"
-            active={onBillFeed}
-          />
           {ocpLinks.map((link) => (
             <a
               key={link.id}
