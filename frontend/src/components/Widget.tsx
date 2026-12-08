@@ -82,6 +82,8 @@ interface Props {
   showExecutiveDeck?: boolean;
   /** Stretch a free KPI so every card in its row shares one height. */
   stretch?: boolean;
+  /** chart = trend only, table = rows only, both = table beside its graph. */
+  presentation?: 'chart' | 'table' | 'both';
 }
 
 interface RunResp {
@@ -179,7 +181,7 @@ function rememberSnap(id: string, data: RunResp) {
   }
 }
 
-function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
+function Widget({ scenario, connectionId, showExecutiveDeck, stretch, presentation }: Props) {
   const reportFromScenario = useReportThreshold();
   const rootRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -736,7 +738,8 @@ function Widget({ scenario, connectionId, showExecutiveDeck, stretch }: Props) {
             data?.kpiRight,
             data?.kpiLeftError,
             data?.kpiRightError,
-            state
+            state,
+            presentation
           )}
         </div>
       )}
@@ -1437,10 +1440,44 @@ function renderChart(
   kpiRight?: number | null,
   kpiLeftError?: string,
   kpiRightError?: string,
-  tone?: string
+  tone?: string,
+  presentation?: 'chart' | 'table' | 'both'
 ) {
   const color = scenario.color || '#e60023';
   const chartType = scenario.chart_type;
+  if (presentation === 'table') {
+    return <StyledTable scenario={scenario} rows={rows} />;
+  }
+
+  if (presentation === 'both' && chartType !== 'table') {
+    const tableRows = (chartType === 'kpi' || chartType === 'gauge') && graphRows.length ? graphRows : rows;
+    const prepared = prepareSeries(rows, scenario, labelField, valueField);
+    const chart =
+      chartType === 'kpi' || chartType === 'gauge' ? (
+        <KpiGraph scenario={scenario} rows={graphRows} error={graphError} onDrill={onDrill} />
+      ) : (
+        <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-slate-400">Loading chart…</div>}>
+          <WidgetChart
+            scenario={scenario}
+            rows={prepared.rows}
+            labelField={prepared.labelField}
+            valueField={prepared.valueField}
+            valueFields={prepared.valueFields}
+            onDrill={scenario.chart_type === 'pie' || scenario.chart_type === 'donut' ? onDrill : undefined}
+          />
+        </Suspense>
+      );
+    return (
+      <div className="h-full min-h-[280px] flex flex-col xl:flex-row gap-3 items-stretch">
+        <div className="min-w-0 flex-1 min-h-[180px]">
+          <StyledTable scenario={scenario} rows={tableRows} />
+        </div>
+        <div className="xl:w-[40%] min-h-[260px] flex flex-col rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+          <div className="flex-1 min-h-[220px]">{chart}</div>
+        </div>
+      </div>
+    );
+  }
 
   if (chartType === 'kpi' || chartType === 'gauge') {
     const number =
@@ -1487,11 +1524,13 @@ function renderChart(
     );
   }
 
-  if (chartType === 'table') {
+  if (chartType === 'table' || presentation === 'both') {
     const table = <StyledTable scenario={scenario} rows={rows} />;
     const cfg = scenario.table_config || {};
-    if (!cfg.companionChart) return table;
-    const kind = cfg.companionType || 'bar';
+    const showChart = presentation === 'chart' || presentation === 'both' || (!presentation && !!cfg.companionChart);
+    const showTable = presentation !== 'chart';
+    if (!showChart) return table;
+    const kind = cfg.companionType || (presentation === 'chart' ? 'line' : 'bar');
     const namedLabel = (scenario.label_field || '').trim();
     const labelKeys = rows[0] ? Object.keys(rows[0]) : [];
     const label =
@@ -1528,10 +1567,8 @@ function renderChart(
           : kind === 'bar'
             ? 'Compare'
             : 'Share';
-    return (
-      <div className="h-full min-h-[280px] flex flex-col xl:flex-row gap-3 items-stretch">
-        <div className="min-w-0 flex-1 min-h-[180px]">{table}</div>
-        <div className="xl:w-[40%] min-h-[260px] flex flex-col rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+    const chartPane = (
+        <div className={`${showTable ? 'xl:w-[40%]' : 'w-full'} min-h-[260px] flex flex-col rounded-xl border border-slate-200 bg-slate-50/60 p-3`}>
           <div className="px-1 pb-1 flex items-baseline justify-between gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{chartTitle}</span>
             <span className="text-[10px] text-slate-400 truncate">{trend ? seriesField : fields[0]}</span>
@@ -1554,6 +1591,12 @@ function renderChart(
             )}
           </div>
         </div>
+    );
+    if (!showTable) return chartPane;
+    return (
+      <div className="h-full min-h-[280px] flex flex-col xl:flex-row gap-3 items-stretch">
+        <div className="min-w-0 flex-1 min-h-[180px]">{table}</div>
+        {chartPane}
       </div>
     );
   }

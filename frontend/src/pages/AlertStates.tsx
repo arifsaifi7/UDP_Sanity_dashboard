@@ -770,6 +770,14 @@ export default function AlertStates() {
           <div className="space-y-4">
             {category.trim().toLowerCase() === 'sanity' ? (
               <SanityBoard scenarios={filtered} connectionId={active?.id} />
+            ) : categoryPresentation(category) ? (
+              <div className={categoryPresentation(category) === 'chart' ? 'grid grid-cols-1 xl:grid-cols-2 gap-4' : 'space-y-4'}>
+                {filtered.map((scenario) => (
+                  <div id={`scenario-widget-${scenario.id}`} key={scenario.id} className="scroll-mt-4 min-w-0 min-h-[280px]">
+                    <Widget scenario={scenario} connectionId={active?.id} stretch presentation={categoryPresentation(category) || undefined} />
+                  </div>
+                ))}
+              </div>
             ) : isBillFeed(category) ? (
               <div className="space-y-4">
                 <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
@@ -926,6 +934,16 @@ const LINK_TAB_COLORS = ['#e60023', '#ff6f00', '#0f766e', '#2563eb', '#7c3aed', 
 
 function isBillFeed(category?: string) {
   return /bill[\s_-]*feed/i.test(category || '');
+}
+
+function categoryPresentation(category?: string): 'chart' | 'table' | 'both' | null {
+  const name = (category || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (/^trend$/i.test(name)) return 'chart';
+  if (/^cfi$/i.test(name)) return 'both';
+  if (/^table size$/i.test(name)) return 'table';
+  if (/^automation flow$/i.test(name)) return 'table';
+  if (/^through\s*put$/i.test(name)) return 'table';
+  return null;
 }
 
 function widthClass(w: number) {
