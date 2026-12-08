@@ -56,6 +56,7 @@ export default function RecordsWindow({
   const [note, setNote] = useState('');
   const [query, setQuery] = useState(slice || '');
   const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
+  const [facet, setFacet] = useState('');
   const [healJobs, setHealJobs] = useState<Array<{ id: string; name: string }>>([]);
   const [healJobId, setHealJobId] = useState('');
   const [healing, setHealing] = useState(false);
@@ -128,16 +129,35 @@ export default function RecordsWindow({
   }, [admin]);
 
   const columns = useMemo(() => (rows[0] ? Object.keys(rows[0]) : []), [rows]);
+  const dateColumn = useMemo(
+    () => columns.find((column) => /date|time|_at$|_dt$|created|updated|stamp/i.test(column) && rows.some((row) => Number.isFinite(Date.parse(displayValue(row[column]))))) || '',
+    [columns, rows]
+  );
+  const facetColumn = useMemo(() => columns.find((column) => /remark|status|lob|state/i.test(column)) || '', [columns]);
+  const facetValues = useMemo(() => {
+    if (!facetColumn) return [];
+    const values = new Set<string>();
+    rows.forEach((row) => {
+      const text = displayValue(row[facetColumn]).trim();
+      if (text) values.add(text);
+    });
+    return Array.from(values).sort((a, b) => a.localeCompare(b)).slice(0, 40);
+  }, [rows, facetColumn]);
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    let list = needle
-      ? rows.filter((row) => columns.some((column) => displayValue(row[column]).toLowerCase().includes(needle)))
-      : rows;
+    let list = rows;
+    if (facetColumn && facet.trim()) {
+      const wanted = facet.trim().toLowerCase();
+      list = list.filter((row) => displayValue(row[facetColumn]).toLowerCase().includes(wanted));
+    }
+    list = needle
+      ? list.filter((row) => columns.some((column) => displayValue(row[column]).toLowerCase().includes(needle)))
+      : list;
     if (!sort) return list;
     const dir = sort.dir === 'asc' ? 1 : -1;
     list = [...list].sort((a, b) => compareCells(a[sort.key], b[sort.key]) * dir);
     return list;
-  }, [rows, columns, query, sort]);
+  }, [rows, columns, query, sort, facet, facetColumn]);
 
   const toggleSort = (column: string) => {
     setSort((current) => {
@@ -184,6 +204,14 @@ export default function RecordsWindow({
       frame="h-[64vh] max-h-[64vh]"
       extra={
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {facetValues.length > 1 ? (
+            <select className="input h-8 max-w-[10rem] text-xs" value={facet} onChange={(event) => setFacet(event.target.value)}>
+              <option value="">All {facetColumn}</option>
+              {facetValues.map((value) => (
+                <option key={value} value={value}>{value}</option>
+              ))}
+            </select>
+          ) : null}
           <div className="relative">
             <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
             <input className="input h-8 w-44 pl-7 text-xs" value={query} placeholder="Search" onChange={(event) => setQuery(event.target.value)} />
@@ -237,7 +265,7 @@ export default function RecordsWindow({
       ) : (
         <div className="flex h-full min-h-0 flex-col gap-2">
           <div className="shrink-0 text-xs text-slate-500">
-            {query.trim()
+            {query.trim() || facet.trim()
               ? `${shown.length} of ${rows.length} shown`
               : total > rows.length
                 ? `Showing ${rows.length} of ${total} rows`
@@ -263,13 +291,14 @@ export default function RecordsWindow({
                         </button>
                       </th>
                     );
-                  })}
-                </tr>
-              </thead>
+                      })}
+                      {dateColumn ? <th className="whitespace-nowrap border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-left font-semibold uppercase tracking-wide text-slate-500">Age</th> : null}
+                    </tr>
+                  </thead>
               <tbody>
                 {shown.length === 0 ? (
                   <tr>
-                    <td colSpan={Math.max(columns.length, 1)} className="px-2 py-6 text-center text-slate-400">
+                    <td colSpan={Math.max(columns.length + (dateColumn ? 1 : 0), 1)} className="px-2 py-6 text-center text-slate-400">
                       No rows match this search.
                     </td>
                   </tr>
@@ -284,6 +313,19 @@ export default function RecordsWindow({
                           </td>
                         );
                       })}
+                      {dateColumn ? (
+                        <td className="whitespace-nowrap border-t border-slate-100 px-2 py-1 text-slate-700">
+                          {(() => {
+                            const parsed = Date.parse(displayValue(row[dateColumn]));
+                            if (!Number.isFinite(parsed)) return '';
+                            const minutes = Math.max(0, Math.floor((Date.now() - parsed) / 60000));
+                            if (minutes < 60) return `${minutes} min`;
+                            const hours = Math.floor(minutes / 60);
+                            if (hours < 48) return `${hours} hr`;
+                            return `${Math.floor(hours / 24)} d`;
+                          })()}
+                        </td>
+                      ) : null}
                     </tr>
                   ))
                 )}

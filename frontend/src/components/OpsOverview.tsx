@@ -16,7 +16,7 @@ import {
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 import type { Scenario } from '../lib/types';
-import { gradeScenario, tallyBands } from './CategoryVisibility';
+import { gradeScenario, nocBrief, tallyBands } from './CategoryVisibility';
 
 const OpsCharts = lazy(() => import('./OpsCharts'));
 
@@ -236,6 +236,7 @@ export default function OpsOverview({
   }, [connectionName, counts, attention, failed, graded]);
 
   const recent = alerts.slice(0, 6);
+  const brief = useMemo(() => nocBrief(scenarios), [scenarios]);
 
   const acknowledge = async (row: AlertRow) => {
     try {
@@ -358,6 +359,30 @@ export default function OpsOverview({
             </div>
           ) : <div className={`mt-2 text-[11px] ${muted}`}>No OpenShift link is saved. Node, pod, and capacity figures are not collected.</div>}
         </article>
+      </div>
+
+      <div className={`mt-3 rounded-xl border p-3 ${panel}`}>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold">NOC alert summary</div>
+            <div className={`text-[11px] ${muted}`}>
+              {brief.healthPct == null ? 'No graded check yet' : `${brief.healthPct}% of graded checks are healthy`}
+              {' · '}
+              {brief.healReady} critical check{brief.healReady === 1 ? '' : 's'} can open records
+              {' · '}
+              Oldest result {brief.oldestLabel}
+            </div>
+          </div>
+          <button type="button" className="text-[11px] font-semibold text-sky-300" onClick={() => navigate('/alert-states')}>Open Alert States</button>
+        </div>
+        <div className="grid gap-2 md:grid-cols-4">
+          <div className={`text-[11px] ${muted}`}>Critical {brief.counts.critical} · Warning {brief.counts.warning} · Healthy {brief.counts.healthy}</div>
+          <div className={`text-[11px] ${muted}`}>Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing}</div>
+          <div className={`text-[11px] ${muted}`}>Over 1 hr {brief.buckets.stale} · No timestamp {brief.buckets.unknown}</div>
+          <div className={`truncate text-[11px] ${muted}`} title={brief.critical.join(', ')}>
+            {brief.critical.length ? brief.critical.slice(0, 3).join(' · ') : 'No critical check'}
+          </div>
+        </div>
       </div>
 
       <div className="mt-3 grid gap-2 lg:grid-cols-[1.3fr_1fr]">

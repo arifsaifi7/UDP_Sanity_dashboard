@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Copy, Download, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 import { scheduleQuery } from '../lib/queryQueue';
@@ -326,17 +326,86 @@ function DistributionBar({ split }: { split: Split }) {
   );
 }
 
-function CountChip({ band, count }: { band: HealthBand; count: number }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-      <span className="h-2 w-2 rounded-full" style={{ background: BAND_COLOR[band] }} />
-      {BAND_LABEL[band]} <span className="font-semibold text-slate-800">{count}</span>
-    </span>
-  );
-}
-
 export function bandColor(band: HealthBand) {
   return BAND_COLOR[band];
+}
+
+function resultAgeMs(scenario: Scenario) {
+  const stamp = Date.parse(scenario.snapshot?.fetchedAt || '');
+  if (!Number.isFinite(stamp)) return null;
+  return Math.max(0, Date.now() - stamp);
+}
+
+function ageLabel(ms: number | null) {
+  if (ms == null) return 'No timestamp';
+  const minutes = Math.floor(ms / 60000);
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} hr`;
+  return `${Math.floor(hours / 24)} d`;
+}
+
+type AgeBucket = 'fresh' | 'recent' | 'ageing' | 'stale' | 'unknown';
+
+function ageBucket(ms: number | null): AgeBucket {
+  if (ms == null) return 'unknown';
+  const minutes = ms / 60000;
+  if (minutes < 5) return 'fresh';
+  if (minutes < 15) return 'recent';
+  if (minutes < 60) return 'ageing';
+  return 'stale';
+}
+
+const AGE_LABEL: Record<AgeBucket, string> = {
+  fresh: 'Under 5 min',
+  recent: '5–15 min',
+  ageing: '15–60 min',
+  stale: 'Over 1 hr',
+  unknown: 'No timestamp',
+};
+
+function healDecision(scenario: Scenario, band: HealthBand) {
+  const records = !!String(scenario.detail_query || '').trim();
+  if (band === 'healthy') return { label: 'No action', detail: 'Within the saved threshold.' };
+  if (band === 'ungraded') return { label: 'Wait', detail: 'No graded result yet, so there is no heal decision.' };
+  if (band === 'warning') {
+    return {
+      label: records ? 'Watch' : 'Watch',
+      detail: records ? 'Open the records if this count keeps rising. Heal stays a manual start from that window.' : 'No records query is saved.',
+    };
+  }
+  return {
+    label: records ? 'Review records' : 'Manual review',
+    detail: records
+      ? 'Above the critical line. Open the records. A saved heal job can be started from that window.'
+      : 'Above the critical line, and no records query is saved.',
+  };
+}
+
+function recordCount(scenario: Scenario) {
+  const slices = graphSlices(scenario);
+  if (slices?.length) return slices.reduce((sum, part) => sum + part.value, 0);
+  const split = splitOf(scenario);
+  if (split.value != null) return split.value;
+  if (split.mode === 'rows') return split.healthy + split.warning + split.critical;
+  return null;
+}
+
+export function nocBrief(scenarios: Scenario[]) {
+  const counts = tallyBands(scenarios);
+  const graded = counts.healthy + counts.warning + counts.critical;
+  const healthPct = graded ? Math.round((counts.healthy / graded) * 100) : null;
+  const critical = scenarios.filter((scenario) => gradeScenario(scenario) === 'critical').map((scenario) => scenario.name);
+  const healReady = scenarios.filter((scenario) => gradeScenario(scenario) === 'critical' && String(scenario.detail_query || '').trim()).length;
+  let oldest: number | null = null;
+  const buckets: Record<AgeBucket, number> = { fresh: 0, recent: 0, ageing: 0, stale: 0, unknown: 0 };
+  scenarios.forEach((scenario) => {
+    const age = resultAgeMs(scenario);
+    if (age != null && (oldest == null || age > oldest)) oldest = age;
+    buckets[ageBucket(age)] += 1;
+  });
+  return { counts, graded, healthPct, critical, healReady, oldestLabel: ageLabel(oldest), buckets };
 }
 
 export default function CategoryVisibility({
@@ -349,6 +418,9 @@ export default function CategoryVisibility({
   connectionId?: string | null;
 }) {
   const [query, setQuery] = useState('');
+  const [bandFilter, setBandFilter] = useState<HealthBand | 'all'>('all');
+  const [lobFilter, setLobFilter] = useState('all');
+  const [sortKey, setSortKey] = useState<'severity' | 'name' | 'age' | 'records'>('severity');
   const [records, setRecords] = useState<{ scenario: Scenario; slice: string } | null>(null);
   const [live, setLive] = useState<Record<string, { rows: Array<Record<string, unknown>>; graphRows: Array<Record<string, unknown>>; error: string; fetchedAt?: string }>>({});
   const [pendingIds, setPendingIds] = useState<string[]>([]);
@@ -380,7 +452,20 @@ export default function CategoryVisibility({
   const highest = worstBand(counts);
   const sections = useMemo(() => {
     const needle = query.trim().toLowerCase();
+    const orderItems = (items: Scenario[]) => {
+      if (sortKey === 'severity') return items;
+      const copy = items.slice();
+      copy.sort((a, b) => {
+        if (sortKey === 'name') return (a.name || '').localeCompare(b.name || '');
+        if (sortKey === 'age') return (resultAgeMs(b) ?? -1) - (resultAgeMs(a) ?? -1);
+        return (recordCount(b) ?? -1) - (recordCount(a) ?? -1);
+      });
+      return copy;
+    };
     const visible = painted.filter((scenario) => {
+      if (bandFilter !== 'all' && gradeScenario(scenario) !== bandFilter) return false;
+      const lob = (scenario.lob || '').trim() || 'Unassigned';
+      if (lobFilter !== 'all' && lob !== lobFilter) return false;
       if (!needle) return true;
       const hay = `${scenario.name || ''} ${scenario.description || ''} ${scenario.status_row || ''} ${scenario.lob || ''}`.toLowerCase();
       return hay.includes(needle);
@@ -391,17 +476,84 @@ export default function CategoryVisibility({
         .map((name) => visible.find((scenario) => checkKey(scenario.name || '') === checkKey(name)))
         .filter((scenario): scenario is Scenario => !!scenario);
       items.forEach((scenario) => used.add(scenario.id));
-      return { title: group.title, items };
+      return { title: group.title, items: orderItems(items) };
     }).filter((group) => group.items.length);
     const rest = visible
       .filter((scenario) => !used.has(scenario.id))
       .slice()
       .sort((a, b) => RANK[gradeScenario(a)] - RANK[gradeScenario(b)] || (a.name || '').localeCompare(b.name || ''));
-    if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', items: rest });
+    if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', items: orderItems(rest) });
     return grouped;
-  }, [painted, query]);
+  }, [painted, query, bandFilter, lobFilter, sortKey]);
   const checks = sections.flatMap((section) => section.items);
   const mix = (['critical', 'warning', 'healthy', 'ungraded'] as HealthBand[]).filter((band) => counts[band] > 0);
+  const graded = counts.healthy + counts.warning + counts.critical;
+  const healthPct = graded ? Math.round((counts.healthy / graded) * 100) : null;
+  const lobs = Array.from(new Set(painted.map((scenario) => (scenario.lob || '').trim() || 'Unassigned'))).sort();
+  const remarks = useMemo(() => {
+    const merged = new Map<string, number>();
+    painted.forEach((scenario) => {
+      graphSlices(scenario)?.forEach((part) => merged.set(part.label, (merged.get(part.label) || 0) + part.value));
+    });
+    return Array.from(merged.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  }, [painted]);
+  const remarkMax = remarks.reduce((max, [, value]) => Math.max(max, value), 0) || 1;
+  const ageCounts: Record<AgeBucket, number> = { fresh: 0, recent: 0, ageing: 0, stale: 0, unknown: 0 };
+  painted.forEach((scenario) => {
+    ageCounts[ageBucket(resultAgeMs(scenario))] += 1;
+  });
+  const decisions = checks.filter((scenario) => {
+    const band = gradeScenario(scenario);
+    return band === 'critical' || band === 'warning';
+  });
+  const criticalChecks = checks.filter((scenario) => gradeScenario(scenario) === 'critical');
+  const copyChecks = async () => {
+    const lines = ['Check\tSeverity\tThreshold\tRecords\tResult age\tDecision'];
+    checks.forEach((scenario) => {
+      const band = gradeScenario(scenario);
+      const count = recordCount(scenario);
+      const lineset = thresholdLines(scenario);
+      lines.push([
+        scenario.name,
+        BAND_LABEL[band],
+        lineset ? String(lineset.threshold) : '',
+        count == null ? '' : String(count),
+        ageLabel(resultAgeMs(scenario)),
+        healDecision(scenario, band).label,
+      ].join('\t'));
+    });
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast.success(checks.length === 1 ? 'Copied 1 check' : `Copied ${checks.length} checks`);
+    } catch {
+      toast.error('Could not copy');
+    }
+  };
+  const exportChecks = () => {
+    const header = ['check', 'severity', 'threshold', 'records', 'result_age', 'decision'];
+    const lines = [header.join(',')];
+    checks.forEach((scenario) => {
+      const band = gradeScenario(scenario);
+      const count = recordCount(scenario);
+      const lineset = thresholdLines(scenario);
+      const cells = [
+        scenario.name,
+        BAND_LABEL[band],
+        lineset ? String(lineset.threshold) : '',
+        count == null ? '' : String(count),
+        ageLabel(resultAgeMs(scenario)),
+        healDecision(scenario, band).label,
+      ].map((value) => (/[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value));
+      lines.push(cells.join(','));
+    });
+    const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${category.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'noc'}-checks.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   useEffect(() => {
     let stop = false;
@@ -501,51 +653,174 @@ export default function CategoryVisibility({
   return (
     <div className="space-y-3">
       <div className="card px-4 py-3">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-          <div className="min-w-[140px]">
-            <div className="text-sm font-semibold text-slate-900">{category} health</div>
-            <div className="text-xs text-slate-500">{scenarios.length} check{scenarios.length === 1 ? '' : 's'}</div>
-          </div>
-          <div className="min-w-[220px] flex-1">
-            <div className="mb-1.5 flex items-center gap-2 text-[11px] text-slate-500">
-              Highest severity
-              <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[highest]}`}>
-                {BAND_LABEL[highest]}
-              </span>
-            </div>
-            <div className="flex h-2.5 overflow-hidden rounded-full bg-slate-100">
-              {mix.map((band) => (
-                <div
-                  key={band}
-                  style={{ width: `${(counts[band] / Math.max(scenarios.length, 1)) * 100}%`, background: BAND_COLOR[band] }}
-                  title={`${BAND_LABEL[band]} ${counts[band]}`}
-                />
-              ))}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Executive summary</div>
+            <div className="text-sm font-semibold text-slate-900">{category}</div>
+            <div className="text-xs text-slate-500">
+              {healthPct == null ? 'No graded check yet' : `${healthPct}% of graded checks are healthy`}
+              {' · '}
+              Highest <span className={`rounded-full border px-1.5 py-0.5 text-[11px] font-semibold ${BAND_BADGE[highest]}`}>{BAND_LABEL[highest]}</span>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <CountChip band="healthy" count={counts.healthy} />
-            <CountChip band="warning" count={counts.warning} />
-            <CountChip band="critical" count={counts.critical} />
-            <CountChip band="ungraded" count={counts.ungraded} />
+          <div className="flex h-2.5 min-w-[180px] flex-1 overflow-hidden rounded-full bg-slate-100">
+            {mix.map((band) => (
+              <div
+                key={band}
+                style={{ width: `${(counts[band] / Math.max(scenarios.length, 1)) * 100}%`, background: BAND_COLOR[band] }}
+                title={`${BAND_LABEL[band]} ${counts[band]}`}
+              />
+            ))}
           </div>
         </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          {[
+            { label: 'Checks', value: String(scenarios.length), hint: `${graded} graded` },
+            { label: 'Healthy', value: String(counts.healthy), hint: 'Within threshold' },
+            { label: 'Warning', value: String(counts.warning), hint: 'Near the critical line' },
+            { label: 'Critical', value: String(counts.critical), hint: 'Needs review' },
+            { label: 'Heal ready', value: String(painted.filter((scenario) => gradeScenario(scenario) === 'critical' && String(scenario.detail_query || '').trim()).length), hint: 'Critical with records' },
+            { label: 'Not graded', value: String(counts.ungraded), hint: 'Waiting for a result' },
+          ].map((item) => (
+            <div key={item.label} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{item.label}</div>
+              <div className="text-xl font-bold leading-tight text-slate-900">{item.value}</div>
+              <div className="truncate text-[11px] text-slate-500">{item.hint}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card px-4 py-3">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Health classification</div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" className={`rounded-full border px-3 py-1 text-xs font-semibold ${bandFilter === 'all' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-600'}`} onClick={() => setBandFilter('all')}>
+            All {scenarios.length}
+          </button>
+          {(['critical', 'warning', 'healthy', 'ungraded'] as HealthBand[]).map((band) => (
+            <button key={band} type="button" className={`rounded-full border px-3 py-1 text-xs font-semibold ${bandFilter === band ? 'border-slate-900 bg-slate-900 text-white' : BAND_BADGE[band]}`} onClick={() => setBandFilter(band)}>
+              {BAND_LABEL[band]} {counts[band]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-3">
+        <div className="card px-4 py-3 xl:col-span-1">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Heal decision</div>
+          <div className="mt-1 text-xs text-slate-500">A decision is shown from the saved threshold. Heal starts only when you open records and run a saved heal job.</div>
+          <div className="mt-2 space-y-2">
+            {decisions.length === 0 ? (
+              <div className="text-sm text-slate-500">No warning or critical check in this filter.</div>
+            ) : decisions.slice(0, 6).map((scenario) => {
+              const band = gradeScenario(scenario);
+              const decision = healDecision(scenario, band);
+              return (
+                <div key={scenario.id} className="rounded-lg border border-slate-100 px-2.5 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 truncate text-sm font-medium text-slate-900">{scenario.name}</div>
+                    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${BAND_BADGE[band]}`}>{decision.label}</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">{decision.detail}</div>
+                  {String(scenario.detail_query || '').trim() ? (
+                    <button type="button" className="mt-1 text-[11px] font-semibold text-slate-800 underline-offset-2 hover:underline" onClick={() => openRecords(scenario)}>
+                      Open records
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <div className="card px-4 py-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Failure mix</div>
+          <div className="mt-2 space-y-2">
+            {remarks.length === 0 ? (
+              <div className="text-sm text-slate-500">No remark split is saved on these checks.</div>
+            ) : remarks.map(([label, value]) => (
+              <div key={label}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span className="truncate">{label}</span>
+                  <span className="font-semibold text-slate-900">{formatCount(value)}</span>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full rounded-full bg-indigo-600" style={{ width: `${(value / remarkMax) * 100}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="card px-4 py-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Result ageing</div>
+          <div className="mt-1 text-xs text-slate-500">Age of the latest saved result for each check.</div>
+          <div className="mt-2 space-y-1.5">
+            {(Object.keys(AGE_LABEL) as AgeBucket[]).map((bucket) => (
+              <div key={bucket} className="flex items-center justify-between text-xs text-slate-600">
+                <span>{AGE_LABEL[bucket]}</span>
+                <span className="font-semibold text-slate-900">{ageCounts[bucket]}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="card px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Critical alerts</div>
+            <div className="text-xs text-slate-500">{criticalChecks.length} critical in this filter</div>
+          </div>
+        </div>
+        {criticalChecks.length === 0 ? (
+          <div className="mt-2 text-sm text-slate-500">No critical check in this filter.</div>
+        ) : (
+          <div className="mt-2 grid gap-2 md:grid-cols-2">
+            {criticalChecks.slice(0, 6).map((scenario) => {
+              const count = recordCount(scenario);
+              return (
+                <button key={scenario.id} type="button" className="rounded-lg border border-rose-100 bg-rose-50/60 px-3 py-2 text-left" onClick={() => openRecords(scenario)}>
+                  <div className="truncate text-sm font-semibold text-slate-900">{scenario.name}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-600">
+                    {count == null ? 'Open records' : `${formatCount(count)} records`}
+                    {' · '}
+                    {ageLabel(resultAgeMs(scenario))}
+                    {' · '}
+                    {healDecision(scenario, 'critical').label}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <div>
-            <div className="text-sm font-semibold text-slate-900">{category}</div>
-            <div className="text-xs text-slate-500">{checks.length} of {scenarios.length} checks</div>
+            <div className="text-sm font-semibold text-slate-900">Checks</div>
+            <div className="text-xs text-slate-500">{checks.length} of {scenarios.length} shown</div>
           </div>
-          <div className="relative w-full sm:w-56">
-            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              className="input h-8 pl-8 text-xs"
-              value={query}
-              placeholder="Filter checks"
-              onChange={(event) => setQuery(event.target.value)}
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <select className="input h-8 text-xs" value={lobFilter} onChange={(event) => setLobFilter(event.target.value)}>
+              <option value="all">All LOBs</option>
+              {lobs.map((lob) => <option key={lob} value={lob}>{lob}</option>)}
+            </select>
+            <select className="input h-8 text-xs" value={sortKey} onChange={(event) => setSortKey(event.target.value as 'severity' | 'name' | 'age' | 'records')}>
+              <option value="severity">Sort by severity</option>
+              <option value="name">Sort by name</option>
+              <option value="records">Sort by records</option>
+              <option value="age">Sort by result age</option>
+            </select>
+            <div className="relative w-full sm:w-44">
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input className="input h-8 pl-8 text-xs" value={query} placeholder="Filter checks" onChange={(event) => setQuery(event.target.value)} />
+            </div>
+            <button type="button" className="btn-secondary h-8 px-2.5 text-xs" disabled={!checks.length} onClick={copyChecks}>
+              <Copy size={13} /> Copy
+            </button>
+            <button type="button" className="btn-secondary h-8 px-2.5 text-xs" disabled={!checks.length} onClick={exportChecks}>
+              <Download size={13} /> CSV
+            </button>
           </div>
         </div>
         {checks.some((item) => statusSegments(item)) ? <StatusLegend /> : null}
@@ -556,12 +831,14 @@ export default function CategoryVisibility({
             <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
           </div>
         ) : null}
-        <div className="hidden grid-cols-[minmax(0,1.15fr)_72px_92px_minmax(180px,1fr)_minmax(120px,0.7fr)] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+        <div className="hidden grid-cols-[minmax(0,1.05fr)_64px_88px_minmax(140px,1fr)_minmax(88px,0.5fr)_72px_108px] gap-3 border-b border-slate-100 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
           <div>Check</div>
           <div>Threshold</div>
           <div>Severity</div>
           <div>Health distribution</div>
           <div className="text-right">{checks.some((item) => statusSegments(item)) ? 'Total' : 'Records'}</div>
+          <div>Age</div>
+          <div>Decision</div>
         </div>
         {checks.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-slate-500">No checks match this filter.</div>
@@ -579,10 +856,11 @@ export default function CategoryVisibility({
                   const segments = statusSegments(scenario);
                   const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
                   const note = live[scenario.id]?.error || (pendingIds.includes(scenario.id) ? 'Fetching the latest result' : '');
+                  const decision = healDecision(scenario, band);
                   return (
                     <div
                       key={scenario.id}
-                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.15fr)_72px_92px_minmax(180px,1fr)_minmax(120px,0.7fr)] md:gap-3"
+                      className="grid w-full grid-cols-1 items-center gap-2 border-b border-slate-100 px-4 py-2.5 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,1.05fr)_64px_88px_minmax(140px,1fr)_minmax(88px,0.5fr)_72px_108px] md:gap-3"
                     >
                       <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
                         <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
@@ -604,6 +882,8 @@ export default function CategoryVisibility({
                       <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
                         {segments ? formatCount(segments.total) : captionOf(scenario, split, note)}
                       </button>
+                      <span className="text-xs text-slate-600">{ageLabel(resultAgeMs(scenario))}</span>
+                      <span className="text-xs font-semibold text-slate-800" title={decision.detail}>{decision.label}</span>
                     </div>
                   );
                 })}
