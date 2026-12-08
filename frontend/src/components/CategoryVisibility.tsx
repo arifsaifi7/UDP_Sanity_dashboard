@@ -34,26 +34,7 @@ export const BAND_BADGE: Record<HealthBand, string> = {
 const RANK: Record<HealthBand, number> = { critical: 0, warning: 1, healthy: 2, ungraded: 3 };
 const SLICE_COLORS = ['#1d4ed8', '#7c3aed', '#0284c7', '#4f46e5', '#0369a1', '#9333ea', '#1e3a8a', '#6366f1', '#0c4a6e', '#475569'];
 
-const CHECK_GROUPS: Array<{ title: string; names: string[] }> = [
-  {
-    title: '',
-    names: [
-      'UNBARRING - BLACK',
-      'RESUMPTION - BLACK',
-      'UNBARRING - MOBILITY',
-      'RESUMPTION - MOBILITY',
-      'UNBARRING - TELEMEDIA',
-      'RESUMPTION - TELEMEDIA',
-    ],
-  },
-  {
-    title: 'After order creation Order control Mobility',
-    names: ['Mobility PIP (BARRING)', 'Mobility PIP (UNBARRING)', 'Mobility PIP (RESUMPTION)'],
-  },
-  {
-    title: 'After order creation Order control Telemedia',
-    names: ['Telemedia PIP (BARRING)', 'Telemedia PIP (RESUMPTION)', 'Telemedia PIP (UNBARRING)'],
-  },
+const CHECK_GROUPS: Array<{ title: string; names: string[]; tone?: 'accent' }> = [
   {
     title: 'Payment received and order not created',
     names: [
@@ -68,7 +49,32 @@ const CHECK_GROUPS: Array<{ title: string; names: string[] }> = [
       'Unbarring Telemedia',
     ],
   },
+  {
+    title: 'Order Stats: Post Order creation',
+    tone: 'accent',
+    names: [
+      'Mobility PIP (BARRING)',
+      'Mobility PIP (UNBARRING)',
+      'Mobility PIP (RESUMPTION)',
+      'Telemedia PIP (BARRING)',
+      'Telemedia PIP (RESUMPTION)',
+      'Telemedia PIP (UNBARRING)',
+    ],
+  },
+  {
+    title: '',
+    names: [
+      'UNBARRING - BLACK',
+      'RESUMPTION - BLACK',
+      'UNBARRING - MOBILITY',
+      'RESUMPTION - MOBILITY',
+      'UNBARRING - TELEMEDIA',
+      'RESUMPTION - TELEMEDIA',
+    ],
+  },
 ];
+
+const CHECK_ROW = 'md:grid-cols-[minmax(0,0.82fr)_64px_88px_minmax(180px,1.45fr)_minmax(72px,0.38fr)_64px_100px_minmax(150px,0.9fr)]';
 
 function checkKey(name: string) {
   return name.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -463,13 +469,13 @@ export default function CategoryVisibility({
         .map((name) => visible.find((scenario) => checkKey(scenario.name || '') === checkKey(name)))
         .filter((scenario): scenario is Scenario => !!scenario);
       items.forEach((scenario) => used.add(scenario.id));
-      return { title: group.title, items: orderItems(items) };
+      return { title: group.title, tone: group.tone, items: orderItems(items) };
     }).filter((group) => group.items.length);
     const rest = visible
       .filter((scenario) => !used.has(scenario.id))
       .slice()
       .sort((a, b) => RANK[gradeScenario(a)] - RANK[gradeScenario(b)] || (a.name || '').localeCompare(b.name || ''));
-    if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', items: orderItems(rest) });
+    if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', tone: undefined, items: orderItems(rest) });
     return grouped;
   }, [painted, query, bandFilter, lobFilter, sortKey]);
   const checks = sections.flatMap((section) => section.items);
@@ -818,7 +824,7 @@ export default function CategoryVisibility({
             <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
           </div>
         ) : null}
-        <div className="hidden grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid">
+        <div className={`hidden ${CHECK_ROW} gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid`}>
           <div>Check</div>
           <div>Threshold</div>
           <div>Severity</div>
@@ -826,6 +832,7 @@ export default function CategoryVisibility({
           <div className="text-right">{checks.some((item) => statusSegments(item)) ? 'Total' : 'Records'}</div>
           <div>Age</div>
           <div>Decision</div>
+          <div className="text-right">Remark</div>
         </div>
         {checks.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-slate-500">No checks match this filter.</div>
@@ -834,7 +841,10 @@ export default function CategoryVisibility({
             {sections.map((section) => (
               <div key={section.title || 'checks'}>
                 {section.title ? (
-                  <div className="border-b border-slate-100 bg-slate-50 px-4 py-1 text-sm font-bold text-slate-900">{section.title}</div>
+                  <div className={section.tone === 'accent'
+                    ? 'border-b border-indigo-700 bg-gradient-to-r from-indigo-600 via-violet-600 to-sky-500 px-4 py-1.5 text-sm font-bold tracking-wide text-white'
+                    : 'border-b border-slate-100 bg-slate-50 px-4 py-1 text-sm font-bold text-slate-900'}
+                  >{section.title}</div>
                 ) : null}
                 {section.items.map((scenario) => {
                   const band = gradeScenario(scenario);
@@ -847,11 +857,10 @@ export default function CategoryVisibility({
                   return (
                     <div
                       key={scenario.id}
-                      className="grid w-full grid-cols-1 items-center gap-1.5 border-b border-slate-100 px-4 py-1 last:border-b-0 hover:bg-slate-50 md:grid-cols-[minmax(0,0.9fr)_64px_88px_minmax(220px,1.7fr)_minmax(88px,0.45fr)_72px_108px] md:gap-2"
+                      className={`grid w-full grid-cols-1 items-center gap-1.5 border-b border-slate-100 px-4 py-1 last:border-b-0 hover:bg-slate-50 ${CHECK_ROW} md:gap-2`}
                     >
                       <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
                         <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
-                        {detail ? <span className="block truncate text-[11px] text-slate-500">{detail}</span> : null}
                       </button>
                       <span className="text-sm font-semibold text-slate-800">
                         {thresholdLines(scenario) ? formatCount(thresholdLines(scenario)!.threshold) : '—'}
@@ -871,6 +880,7 @@ export default function CategoryVisibility({
                       </button>
                       <span className="text-xs text-slate-600">{ageLabel(resultAgeMs(scenario))}</span>
                       <span className="text-xs font-semibold text-slate-800" title={decision.detail}>{decision.label}</span>
+                      <span className="truncate text-[11px] font-semibold text-sky-700 md:text-right" title={detail}>{detail}</span>
                     </div>
                   );
                 })}
