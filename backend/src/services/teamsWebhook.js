@@ -582,8 +582,25 @@ function postViaGithub(payload, options) {
   });
 }
 
+function relayFileReady() {
+  try {
+    fs.accessSync(relayEnvPath(), fs.constants.R_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function useGithubRelay() {
+  const flag = String(process.env.UDP_TEAMS_VIA_GITHUB || '').trim();
+  if (flag === '0') return false;
+  if (flag === '1') return true;
+  return relayFileReady();
+}
+
 function postWebhook(url, payload, options) {
-  if (String(process.env.UDP_TEAMS_VIA_GITHUB || '').trim() === '1') {
+  if (useGithubRelay()) {
+    console.log('[teams] delivery github relay');
     return postViaGithub(payload, options);
   }
   const clean = cleanWebhookUrl(url);
@@ -812,7 +829,9 @@ async function queueWebhookTest() {
     const result = await postWebhook(cfg.webhookUrl, testCard(cfg, clickTime(now)));
     job.state = 'accepted';
     job.httpStatus = result.status;
-    job.message = `Teams accepted the test (HTTP ${result.status}).${job.chat ? ` Check ${job.chat}.` : ' Check the chat.'}`;
+    job.message = result && result.via === 'github'
+      ? 'GitHub accepted the card (HTTP 204). It posts into UDP ALERT GROUP from the relay run.'
+      : `Teams accepted the test (HTTP ${result.status}).${job.chat ? ` Check ${job.chat}.` : ' Check the chat.'}`;
     job.updatedAt = new Date().toISOString();
     saveJob(job);
     console.log(`[teams-test] accepted HTTP ${result.status}`);
@@ -823,7 +842,7 @@ async function queueWebhookTest() {
     job.state = blocked ? 'queued' : 'failed';
     job.httpStatus = Number(err && err.status) || null;
     job.message = blocked
-      ? `${message} Left queued for a machine that can reach Teams.`
+      ? 'This server cannot open a direct connection to Teams. Add github_relay.env (chmod 600) with the GitHub token, deploy the relay build, and restart.'
       : message;
     job.updatedAt = new Date().toISOString();
     saveJob(job);
