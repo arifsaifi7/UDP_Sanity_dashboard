@@ -3,8 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import {
   Area,
   AreaChart,
-  Bar,
-  BarChart,
   Cell,
   Pie,
   PieChart,
@@ -17,10 +15,10 @@ import type { Scenario } from '../lib/types';
 import { gradeScenario, tallyBands } from './CategoryVisibility';
 
 const BAND_COLOR: Record<string, string> = {
-  healthy: '#34d399',
-  warning: '#fbbf24',
-  critical: '#fb7185',
-  ungraded: '#94a3b8',
+  healthy: '#059669',
+  warning: '#d97706',
+  critical: '#e11d48',
+  ungraded: '#64748b',
 };
 
 interface AlertPoint {
@@ -47,14 +45,6 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
   ];
   const bandSlices = bandRows.filter((slice) => slice.value > 0);
   const movementTrends = useMemo(() => movementTrendSummary(scenarios), [scenarios]);
-  const lobBars = useMemo(() => {
-    const names = [...new Set(scenarios.map((scenario) => (scenario.lob || '').trim()).filter(Boolean))];
-    return names.map((name) => {
-      const members = scenarios.filter((scenario) => (scenario.lob || '').trim() === name);
-      const band = tallyBands(members);
-      return { name, healthy: band.healthy, warning: band.warning, critical: band.critical };
-    }).slice(0, 6);
-  }, [scenarios]);
   const openTrend = (category: string) => navigate(`/alert-states?category=${encodeURIComponent(category || 'Trend')}`);
   const alertHours = useMemo(() => {
     const origin = new Date();
@@ -70,37 +60,37 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
     });
     return buckets;
   }, [alerts]);
-  const tick = { fill: dark ? '#94a3b8' : '#64748b', fontSize: 10 };
+  const tick = { fill: dark ? '#e2e8f0' : '#334155', fontSize: 12 };
 
   return (
     <div className="mt-3 grid gap-2 xl:grid-cols-3">
       <div className={`rounded-xl border p-2 ${panel}`}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <div className="text-[11px] font-semibold">Check health</div>
-          <div className={`text-[10px] ${muted}`}>{graded ? `${counts.healthy} of ${graded} within threshold` : 'No graded check yet'}</div>
+          <div className="text-sm font-bold">Check health</div>
+          <div className={`text-xs ${muted}`}>{graded ? `${counts.healthy} of ${graded} within threshold` : 'No graded check yet'}</div>
         </div>
         {bandSlices.length ? (
-          <div className="grid grid-cols-[108px_minmax(0,1fr)] items-center gap-2">
-            <div className="h-28">
+          <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-2">
+            <div className="h-32">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={bandSlices} dataKey="value" nameKey="name" innerRadius={28} outerRadius={48} paddingAngle={2} onClick={() => navigate('/alert-states')}>
+                  <Pie data={bandSlices} dataKey="value" nameKey="name" innerRadius={32} outerRadius={52} paddingAngle={2} onClick={() => navigate('/alert-states')}>
                     {bandSlices.map((slice) => <Cell key={slice.key} fill={BAND_COLOR[slice.key]} className="cursor-pointer" />)}
                   </Pie>
                   <Tooltip />
                 </PieChart>
               </ResponsiveContainer>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               {bandRows.map((row) => {
                 const share = scenarios.length ? Math.round((row.value / scenarios.length) * 100) : 0;
                 return (
                   <button key={row.key} type="button" className="block w-full text-left" onClick={() => navigate('/alert-states')}>
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span>{row.name}</span>
-                      <span className="font-semibold">{row.value}</span>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold">{row.name}</span>
+                      <span className="font-bold tabular-nums">{row.value}</span>
                     </div>
-                    <div className={`mt-0.5 h-1.5 overflow-hidden rounded-full ${dark ? 'bg-white/10' : 'bg-slate-200'}`}>
+                    <div className={`mt-0.5 h-2 overflow-hidden rounded-full ${dark ? 'bg-slate-700' : 'bg-slate-200'}`}>
                       <div className="h-full rounded-full" style={{ width: `${share}%`, background: BAND_COLOR[row.key] }} />
                     </div>
                   </button>
@@ -109,44 +99,29 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
             </div>
           </div>
         ) : <div className={`flex h-28 items-center text-xs ${muted}`}>No checks loaded.</div>}
-        {lobBars.length > 1 ? (
-          <div className="mt-2 h-24">
-            <div className={`mb-0.5 text-[10px] font-semibold ${muted}`}>Health by customer unit</div>
-            <ResponsiveContainer width="100%" height="80%">
-              <BarChart data={lobBars} margin={{ top: 4, right: 4, left: -24, bottom: 0 }}>
-                <XAxis dataKey="name" tick={tick} interval={0} />
-                <YAxis allowDecimals={false} tick={tick} />
-                <Tooltip />
-                <Bar dataKey="healthy" stackId="lob" fill="#34d399" />
-                <Bar dataKey="warning" stackId="lob" fill="#fbbf24" />
-                <Bar dataKey="critical" stackId="lob" fill="#fb7185" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        ) : null}
       </div>
       <div className={`rounded-xl border p-2 ${panel}`}>
         <div className="mb-1 flex items-center justify-between gap-2">
-          <div className="text-[11px] font-semibold">Unbarring Resumption status</div>
-          <div className={`text-[10px] ${muted}`}>Unbarring / Resumption trends</div>
+          <div className="text-sm font-bold">Unbarring Resumption status</div>
+          <div className={`text-xs ${muted}`}>Unbarring / Resumption trends</div>
         </div>
         {movementTrends.some((group) => group.items.length) ? (
           <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
             {movementTrends.map((group) => (
               <div key={group.title}>
-                <div className="text-[10px] font-bold uppercase tracking-wide text-sky-300">{group.title}</div>
-                {group.items.length === 0 ? <div className={`text-[10px] ${muted}`}>No {group.title.toLowerCase()} trend saved.</div> : group.items.map((item) => {
+                <div className={`text-xs font-bold uppercase tracking-wide ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{group.title}</div>
+                {group.items.length === 0 ? <div className={`text-xs ${muted}`}>No {group.title.toLowerCase()} trend saved.</div> : group.items.map((item) => {
                   const peak = Math.max(...item.points.map((point) => point.value), 1);
-                  const tone = item.band === 'critical' ? 'text-rose-300' : item.band === 'warning' ? 'text-amber-300' : item.band === 'healthy' ? 'text-emerald-300' : muted;
+                  const tone = item.band === 'critical' ? (dark ? 'text-rose-200' : 'text-rose-700') : item.band === 'warning' ? (dark ? 'text-amber-200' : 'text-amber-800') : item.band === 'healthy' ? (dark ? 'text-emerald-200' : 'text-emerald-800') : muted;
                   return (
                     <button key={item.id} type="button" className="mt-1 block w-full text-left" onClick={() => openTrend(item.category)}>
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="truncate font-semibold">{item.name}</span>
-                        <span className={tone}>{item.latest == null ? 'No points' : item.latest.toLocaleString()}{item.delta == null ? '' : ` ${item.delta > 0 ? '↑' : item.delta < 0 ? '↓' : '·'}${Math.abs(item.delta).toLocaleString()}`}</span>
+                        <span className={`font-bold tabular-nums ${tone}`}>{item.latest == null ? 'No points' : item.latest.toLocaleString()}{item.delta == null ? '' : ` ${item.delta > 0 ? '↑' : item.delta < 0 ? '↓' : '·'}${Math.abs(item.delta).toLocaleString()}`}</span>
                       </div>
-                      <div className="mt-0.5 flex h-6 items-end gap-px">
+                      <div className="mt-0.5 flex h-7 items-end gap-px">
                         {item.points.slice(-16).map((point, index) => (
-                          <div key={`${point.label}-${index}`} className="min-w-0 flex-1 rounded-sm bg-sky-400/80" style={{ height: `${Math.max(8, Math.round((point.value / peak) * 100))}%` }} title={`${point.label}: ${point.value}`} />
+                          <div key={`${point.label}-${index}`} className="min-w-0 flex-1 rounded-sm bg-sky-600" style={{ height: `${Math.max(8, Math.round((point.value / peak) * 100))}%` }} title={`${point.label}: ${point.value}`} />
                         ))}
                       </div>
                     </button>
@@ -158,14 +133,14 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
         ) : <div className={`flex h-36 items-center text-xs ${muted}`}>No Unbarring or Resumption trend is saved.</div>}
       </div>
       <div className={`rounded-xl border p-2 ${panel}`}>
-        <div className="mb-1 text-[11px] font-semibold">Alerts, last 12 hours</div>
+        <div className="mb-1 text-sm font-bold">Alerts, last 12 hours</div>
         <div className="h-36">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={alertHours} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
               <XAxis dataKey="label" tick={tick} interval={2} />
               <YAxis allowDecimals={false} tick={tick} />
               <Tooltip />
-              <Area type="monotone" dataKey="count" stroke="#38bdf8" fill="#38bdf8" fillOpacity={0.25} />
+              <Area type="monotone" dataKey="count" stroke="#1d4ed8" fill="#93c5fd" fillOpacity={0.85} />
             </AreaChart>
           </ResponsiveContainer>
         </div>

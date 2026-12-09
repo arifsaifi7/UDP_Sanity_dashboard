@@ -11,7 +11,6 @@ import {
   RefreshCcw,
   ShieldCheck,
   Sun,
-  Workflow,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
@@ -19,14 +18,6 @@ import type { Scenario } from '../lib/types';
 import { gradeScenario, nocBrief, tallyBands } from './CategoryVisibility';
 
 const OpsCharts = lazy(() => import('./OpsCharts'));
-
-interface JobStatus {
-  id: string;
-  name?: string;
-  enabled?: boolean;
-  last_run_status?: string | null;
-  running?: boolean;
-}
 
 interface AlertRow {
   id: string;
@@ -121,9 +112,7 @@ export default function OpsOverview({
   showCheckFilter = true,
 }: Props) {
   const navigate = useNavigate();
-  const [dark, setDark] = useState(() => localStorage.getItem('udp_ops_theme') !== 'light');
-  const [jobs, setJobs] = useState<JobStatus[]>([]);
-  const [jobsError, setJobsError] = useState('');
+  const [dark, setDark] = useState(() => localStorage.getItem('udp_ops_theme') === 'dark');
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [solace, setSolace] = useState<QueueDirectory | null>(null);
   const [solaceError, setSolaceError] = useState('');
@@ -142,9 +131,6 @@ export default function OpsOverview({
     });
     return [...names];
   }, [scenarios]);
-  const running = jobs.filter((job) => job.running).length;
-  const failed = jobs.filter((job) => /fail|error/i.test(String(job.last_run_status || ''))).length;
-  const enabledJobs = jobs.filter((job) => job.enabled !== false).length;
   const openAlerts = alerts.filter((row) => !row.resolved_at && /^(queued|sending|failed)$/i.test(String(row.status || ''))).length;
   const withResult = scenarios.filter((scenario) => (scenario.snapshot?.rows?.length || 0) > 0).length;
   const fetched = latestFetch(scenarios);
@@ -166,14 +152,6 @@ export default function OpsOverview({
 
   useEffect(() => {
     let stop = false;
-    api.get<JobStatus[]>('/clearance-jobs', { params: { view: 'status' } }).then((response) => {
-      if (!stop) {
-        setJobs(Array.isArray(response.data) ? response.data : []);
-        setJobsError('');
-      }
-    }).catch(() => {
-      if (!stop) setJobsError('Job status is unavailable');
-    });
     api.get<AlertRow[]>('/alerts').then((response) => {
       if (!stop) setAlerts(Array.isArray(response.data) ? response.data : []);
     }).catch(() => {
@@ -199,16 +177,14 @@ export default function OpsOverview({
 
   const cards = useMemo(
     () => [
-      { key: 'health', label: 'Platform health', value: healthPct == null ? '—' : `${healthPct}%`, numeric: healthPct ?? 0, hint: graded ? `${counts.healthy} of ${graded} graded checks` : 'No graded check yet', tone: 'text-emerald-300', icon: ShieldCheck },
-      { key: 'critical', label: 'Critical checks', value: String(counts.critical), numeric: counts.critical, hint: 'From saved thresholds', tone: 'text-rose-300', icon: AlertTriangle },
-      { key: 'warning', label: 'Warning checks', value: String(counts.warning), numeric: counts.warning, hint: 'From saved thresholds', tone: 'text-amber-300', icon: AlertTriangle },
-      { key: 'incidents', label: 'Open alerts', value: String(openAlerts), numeric: openAlerts, hint: alertsLastHour === alertsPrevHour ? 'Same as the previous hour' : `${alertsLastHour} this hour, ${alertsPrevHour} the hour before`, tone: 'text-rose-300', icon: Bell },
-      { key: 'age', label: 'Latest result', value: age(fetched), numeric: fetched ? Math.floor((Date.now() - fetched.getTime()) / 60000) : 0, hint: clock(fetched), tone: 'text-sky-300', icon: Activity },
-      { key: 'lobs', label: 'Customer units', value: String(lobs.length || scenarios.length), numeric: lobs.length || scenarios.length, hint: lobs.length ? lobs.join(', ') : `${scenarios.length} checks, no LOB set`, tone: 'text-violet-300', icon: Boxes },
-      { key: 'running', label: 'Running jobs', value: String(running), numeric: running, hint: jobsError || `${enabledJobs} workflows enabled`, tone: 'text-sky-300', icon: Workflow },
-      { key: 'failed', label: 'Failed jobs', value: String(failed), numeric: failed, hint: jobsError || 'Last run ended in failure', tone: 'text-orange-300', icon: Workflow },
+      { key: 'health', label: 'Platform health', value: healthPct == null ? '—' : `${healthPct}%`, numeric: healthPct ?? 0, hint: graded ? `${counts.healthy} of ${graded} graded checks` : 'No graded check yet', icon: ShieldCheck },
+      { key: 'critical', label: 'Critical checks', value: String(counts.critical), numeric: counts.critical, hint: 'From saved thresholds', icon: AlertTriangle },
+      { key: 'warning', label: 'Warning checks', value: String(counts.warning), numeric: counts.warning, hint: 'From saved thresholds', icon: AlertTriangle },
+      { key: 'incidents', label: 'Open alerts', value: String(openAlerts), numeric: openAlerts, hint: alertsLastHour === alertsPrevHour ? 'Same as the previous hour' : `${alertsLastHour} this hour, ${alertsPrevHour} the hour before`, icon: Bell },
+      { key: 'age', label: 'Latest result', value: age(fetched), numeric: fetched ? Math.floor((Date.now() - fetched.getTime()) / 60000) : 0, hint: clock(fetched), icon: Activity },
+      { key: 'lobs', label: 'Customer units', value: String(lobs.length || scenarios.length), numeric: lobs.length || scenarios.length, hint: lobs.length ? lobs.join(', ') : `${scenarios.length} checks, no LOB set`, icon: Boxes },
     ],
-    [healthPct, graded, counts, openAlerts, alertsLastHour, alertsPrevHour, fetched, lobs, scenarios.length, running, enabledJobs, failed, jobsError]
+    [healthPct, graded, counts, openAlerts, alertsLastHour, alertsPrevHour, fetched, lobs, scenarios.length]
   );
 
   const signature = cards.map((card) => card.numeric).join(',');
@@ -234,11 +210,10 @@ export default function OpsOverview({
     if (counts.warning) lines.push(`${counts.warning} check${counts.warning === 1 ? '' : 's'} are in warning.`);
     if (connectionName && counts.ungraded) lines.push(`${counts.ungraded} check${counts.ungraded === 1 ? ' has' : 's have'} no graded result yet.`);
     if (attention) lines.push(`${attention} Solace queue${attention === 1 ? '' : 's'} need attention in the directory.`);
-    if (failed) lines.push(`${failed} workflow${failed === 1 ? '' : 's'} last ended in failure.`);
     if (!lines.length) lines.push(graded ? 'Graded checks are healthy, and no open alert is waiting.' : 'Checks are loaded. Results appear after the active database returns them.');
     lines.push('Host CPU, memory, disk, and OpenShift capacity are not collected here.');
     return lines;
-  }, [connectionName, counts, attention, failed, graded]);
+  }, [connectionName, counts, attention, graded]);
 
   const recent = alerts.slice(0, 6);
   const nocScenarios = useMemo(
@@ -288,18 +263,52 @@ export default function OpsOverview({
   };
 
   const shell = dark
-    ? 'border-white/10 bg-slate-950/80 text-slate-100 shadow-[0_20px_60px_rgba(2,6,23,0.35)]'
-    : 'border-slate-200 bg-white text-slate-900';
-  const tile = dark ? 'border-white/10 bg-white/5 hover:bg-white/10' : 'border-slate-200 bg-slate-50 hover:bg-white';
-  const muted = dark ? 'text-slate-400' : 'text-slate-500';
-  const panel = dark ? 'border-white/10 bg-white/[0.04]' : 'border-slate-200 bg-slate-50';
+    ? 'border-slate-700 bg-slate-950 text-slate-50 shadow-[0_16px_40px_rgba(2,6,23,0.28)]'
+    : 'border-slate-200 bg-white text-slate-950 shadow-card';
+  const tile = dark ? 'border-slate-600 bg-slate-900 text-slate-100 hover:bg-slate-800' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50';
+  const muted = dark ? 'text-slate-300' : 'text-slate-600';
+  const panel = dark ? 'border-slate-700 bg-slate-900' : 'border-slate-200 bg-white';
+  const faces: Record<string, string> = dark
+    ? {
+        health: 'border-emerald-400 bg-emerald-950',
+        critical: 'border-rose-400 bg-rose-950',
+        warning: 'border-amber-400 bg-amber-950',
+        incidents: 'border-orange-400 bg-orange-950',
+        age: 'border-sky-400 bg-sky-950',
+        lobs: 'border-violet-400 bg-violet-950',
+      }
+    : {
+        health: 'border-emerald-400 bg-emerald-50',
+        critical: 'border-rose-400 bg-rose-50',
+        warning: 'border-amber-400 bg-amber-50',
+        incidents: 'border-orange-400 bg-orange-50',
+        age: 'border-sky-400 bg-sky-50',
+        lobs: 'border-violet-400 bg-violet-50',
+      };
+  const figures: Record<string, string> = dark
+    ? {
+        health: 'text-emerald-200',
+        critical: 'text-rose-200',
+        warning: 'text-amber-100',
+        incidents: 'text-orange-100',
+        age: 'text-sky-100',
+        lobs: 'text-violet-100',
+      }
+    : {
+        health: 'text-emerald-800',
+        critical: 'text-rose-700',
+        warning: 'text-amber-800',
+        incidents: 'text-orange-800',
+        age: 'text-sky-900',
+        lobs: 'text-violet-800',
+      };
 
   return (
     <section className={`rounded-2xl border p-3 backdrop-blur-md ${shell}`}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-sm font-bold">Operations view</div>
-          <div className={`text-[11px] ${muted}`}>
+          <div className="text-base font-bold tracking-tight">Operations view</div>
+          <div className={`text-xs ${muted}`}>
             {loading ? 'Refreshing checks…' : `Page refreshed ${clock(refreshedAt)}`}
             <span className="mx-1.5">·</span>
             Latest Oracle result {clock(fetched)}
@@ -323,25 +332,53 @@ export default function OpsOverview({
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
+      <div className="mb-3 grid gap-2 md:grid-cols-3">
+        <article className={`rounded-xl border-l-4 p-3 ${dark ? 'border-sky-400 bg-sky-950' : 'border-sky-500 bg-sky-50'}`}>
+          <div className="flex items-center gap-1.5 text-sm font-bold"><Database size={16} className={dark ? 'text-sky-300' : 'text-sky-700'} /> Database</div>
+          <div className="mt-1.5 text-base font-bold">{connectionName ? connectionName : 'Not selected'}</div>
+          <div className={`mt-1 text-xs ${muted}`}>{withResult} of {scenarios.length} checks have a result. Sessions, tablespace, and CPU are not collected.</div>
+        </article>
+        <button type="button" className={`rounded-xl border-l-4 p-3 text-left ${dark ? 'border-violet-400 bg-violet-950' : 'border-violet-600 bg-violet-50'}`} onClick={() => navigate('/solace')}>
+          <div className="flex items-center gap-1.5 text-sm font-bold"><Boxes size={16} className={dark ? 'text-violet-300' : 'text-violet-700'} /> Solace</div>
+          {solaceError ? <div className={`mt-1.5 text-xs ${muted}`}>{solaceError}</div> : (
+            <>
+              <div className="mt-1.5 text-base font-bold">{attention ? `${attention} queues need attention` : queueCount ? 'Queues are in the directory' : 'No queue snapshot'}</div>
+              <div className={`mt-1 text-xs ${muted}`}>{solace?.vpns?.length || 0} VPNs · {queueCount} queues · {waitingMessages.toLocaleString()} messages · spool {maxSpool == null ? '—' : `${Math.round(maxSpool)}%`}</div>
+            </>
+          )}
+        </button>
+        <article className={`rounded-xl border-l-4 p-3 ${dark ? 'border-orange-400 bg-orange-950' : 'border-orange-500 bg-orange-50'}`}>
+          <div className="flex items-center gap-1.5 text-sm font-bold"><Activity size={16} className={dark ? 'text-orange-300' : 'text-orange-700'} /> Cluster links</div>
+          {ocpLinks.length ? (
+            <div className="mt-1.5 flex flex-col gap-1">
+              {ocpLinks.slice(0, 3).map((link) => (
+                <a key={link.id} href={link.url} target="_blank" rel="noopener noreferrer" className={`truncate text-sm font-bold hover:underline ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{link.label}</a>
+              ))}
+            </div>
+          ) : <div className={`mt-1.5 text-xs ${muted}`}>No OpenShift link is saved. Node, pod, and capacity figures are not collected.</div>}
+        </article>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
         {cards.map((card) => {
           const Icon = card.icon;
           const delta = trend[card.key] || 0;
+          const figure = card.key === 'age' ? 'text-2xl' : 'text-3xl';
           return (
-            <div key={card.key} className={`rounded-xl border px-2.5 py-2 transition ${tile}`}>
+            <div key={card.key} className={`rounded-xl border px-3 py-2.5 ${faces[card.key] || tile}`}>
               {loading && scenarios.length === 0 ? (
-                <div className="h-12 animate-pulse rounded-md bg-white/10" />
+                <div className={`h-14 animate-pulse rounded-md ${dark ? 'bg-white/10' : 'bg-white/70'}`} />
               ) : (
                 <>
-                  <div className={`flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide ${muted}`}>
-                    <Icon size={12} className={card.tone} />
+                  <div className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                    <Icon size={14} className={figures[card.key]} />
                     <span className="truncate">{card.label}</span>
                   </div>
-                  <div className="mt-1 flex items-end justify-between gap-1">
-                    <div className="truncate text-xl font-bold leading-none">{card.value}</div>
-                    {delta ? <div className="text-[10px] font-semibold">{delta > 0 ? `↑${delta}` : `↓${Math.abs(delta)}`}</div> : null}
+                  <div className="mt-1.5 flex items-end justify-between gap-2">
+                    <div className={`${figure} font-bold tabular-nums leading-none ${figures[card.key]}`}>{card.value}</div>
+                    {delta ? <div className={`text-xs font-bold ${dark ? 'text-slate-100' : 'text-slate-800'}`}>{delta > 0 ? `↑${delta}` : `↓${Math.abs(delta)}`}</div> : null}
                   </div>
-                  <div className={`mt-1 truncate text-[10px] ${muted}`} title={card.hint}>{card.hint}</div>
+                  <div className={`mt-1.5 text-xs leading-snug ${muted}`} title={card.hint}>{card.hint}</div>
                 </>
               )}
             </div>
@@ -353,43 +390,11 @@ export default function OpsOverview({
         <OpsCharts scenarios={scenarios} alerts={alerts} dark={dark} panel={panel} muted={muted} />
       </Suspense>
 
-      <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-        <article className={`rounded-xl border p-3 ${panel}`}>
-          <div className="flex items-center gap-1.5 text-xs font-bold"><Database size={14} className="text-sky-400" /> Database</div>
-          <div className="mt-2 text-sm font-semibold">{connectionName ? connectionName : 'Not selected'}</div>
-          <div className={`mt-1 text-[11px] ${muted}`}>{withResult} of {scenarios.length} checks have a result. Sessions, tablespace, and CPU are not collected.</div>
-        </article>
-        <button type="button" className={`rounded-xl border p-3 text-left transition hover:brightness-110 ${panel}`} onClick={() => navigate('/solace')}>
-          <div className="flex items-center gap-1.5 text-xs font-bold"><Boxes size={14} className="text-violet-300" /> Solace</div>
-          {solaceError ? <div className={`mt-2 text-[11px] ${muted}`}>{solaceError}</div> : (
-            <>
-              <div className="mt-2 text-sm font-semibold">{attention ? `${attention} queues need attention` : queueCount ? 'Queues are in the directory' : 'No queue snapshot'}</div>
-              <div className={`mt-1 text-[11px] ${muted}`}>{solace?.vpns?.length || 0} VPNs · {queueCount} queues · {waitingMessages.toLocaleString()} messages · spool {maxSpool == null ? '—' : `${Math.round(maxSpool)}%`}</div>
-            </>
-          )}
-        </button>
-        <button type="button" className={`rounded-xl border p-3 text-left transition hover:brightness-110 ${panel}`} onClick={() => navigate('/order-clearance')}>
-          <div className="flex items-center gap-1.5 text-xs font-bold"><Workflow size={14} className="text-emerald-300" /> Workflows</div>
-          <div className="mt-2 text-sm font-semibold">{running} running · {failed} failed</div>
-          <div className={`mt-1 text-[11px] ${muted}`}>{jobsError || `${enabledJobs} enabled clearance workflows. Host process health is not collected.`}</div>
-        </button>
-        <article className={`rounded-xl border p-3 ${panel}`}>
-          <div className="flex items-center gap-1.5 text-xs font-bold"><Activity size={14} className="text-orange-300" /> Cluster links</div>
-          {ocpLinks.length ? (
-            <div className="mt-2 flex flex-col gap-1">
-              {ocpLinks.slice(0, 3).map((link) => (
-                <a key={link.id} href={link.url} target="_blank" rel="noopener noreferrer" className="truncate text-xs font-semibold text-sky-300 hover:underline">{link.label}</a>
-              ))}
-            </div>
-          ) : <div className={`mt-2 text-[11px] ${muted}`}>No OpenShift link is saved. Node, pod, and capacity figures are not collected.</div>}
-        </article>
-      </div>
-
       <div className={`mt-3 rounded-xl border p-3 ${panel}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-xs font-bold">NOC alert summary</div>
-            <div className={`text-[11px] ${muted}`}>
+            <div className="text-sm font-bold">NOC alert summary</div>
+            <div className={`text-xs ${muted}`}>
               {nocScenarios.length === 0 ? 'No NOC alert check is loaded' : brief.healthPct == null ? 'No graded NOC alert yet' : `${brief.healthPct}% of graded NOC alerts are healthy`}
               {' · '}
               {brief.healReady} critical check{brief.healReady === 1 ? '' : 's'} can open records
@@ -397,9 +402,9 @@ export default function OpsOverview({
               Oldest result {brief.oldestLabel}
             </div>
           </div>
-          <button type="button" className="text-[11px] font-semibold text-sky-300" onClick={() => navigate(nocScenarios[0]?.category ? `/alert-states?category=${encodeURIComponent(nocScenarios[0].category)}` : '/alert-states')}>Open Alert States</button>
+          <button type="button" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`} onClick={() => navigate(nocScenarios[0]?.category ? `/alert-states?category=${encodeURIComponent(nocScenarios[0].category)}` : '/alert-states')}>Open Alert States</button>
         </div>
-        <div className={`mb-2 grid gap-2 text-[11px] md:grid-cols-3 ${muted}`}>
+        <div className={`mb-2 grid gap-2 text-xs md:grid-cols-3 ${muted}`}>
           <div>Critical {brief.counts.critical} · Warning {brief.counts.warning} · Healthy {brief.counts.healthy}</div>
           <div>Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing}</div>
           <div>Over 1 hr {brief.buckets.stale} · No timestamp {brief.buckets.unknown}</div>
@@ -412,21 +417,21 @@ export default function OpsOverview({
                 <button
                   key={row.name}
                   type="button"
-                  className={`rounded-lg border px-2 py-1.5 text-left ${dark ? 'border-white/10 hover:bg-white/5' : 'border-slate-200 hover:bg-white'}`}
+                  className={`rounded-lg border px-2.5 py-2 text-left ${dark ? 'border-slate-600 bg-slate-950 hover:bg-slate-800' : 'border-slate-200 bg-slate-50 hover:bg-slate-100'}`}
                   onClick={() => navigate(`/alert-states?category=${encodeURIComponent(row.name)}`)}
                 >
                   <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                     <span className="truncate">{row.name}</span>
-                    <span className={row.critical ? 'text-rose-300' : row.warning ? 'text-amber-300' : muted}>
+                    <span className={row.critical ? (dark ? 'text-rose-200' : 'text-rose-700') : row.warning ? (dark ? 'text-amber-200' : 'text-amber-800') : muted}>
                       {row.critical ? `${row.critical} critical` : row.warning ? `${row.warning} warning` : 'Healthy'}
                     </span>
                   </div>
-                  <div className={`mt-1 flex h-1.5 overflow-hidden rounded-full ${dark ? 'bg-white/10' : 'bg-slate-200'}`}>
-                    <div style={{ width: `${(row.healthy / total) * 100}%`, background: '#34d399' }} />
-                    <div style={{ width: `${(row.warning / total) * 100}%`, background: '#fbbf24' }} />
-                    <div style={{ width: `${(row.critical / total) * 100}%`, background: '#fb7185' }} />
+                  <div className={`mt-1.5 flex h-2 overflow-hidden rounded-full ${dark ? 'bg-slate-700' : 'bg-slate-200'}`}>
+                    <div style={{ width: `${(row.healthy / total) * 100}%`, background: '#059669' }} />
+                    <div style={{ width: `${(row.warning / total) * 100}%`, background: '#d97706' }} />
+                    <div style={{ width: `${(row.critical / total) * 100}%`, background: '#e11d48' }} />
                   </div>
-                  <div className={`mt-1 truncate text-[10px] ${muted}`} title={row.flagged.map((item) => item.name).join(', ')}>
+                  <div className={`mt-1 truncate text-xs ${muted}`} title={row.flagged.map((item) => item.name).join(', ')}>
                     {row.flagged.length ? row.flagged.map((item) => item.name).join(' · ') : 'No critical or warning check'}
                   </div>
                 </button>
@@ -440,7 +445,7 @@ export default function OpsOverview({
         <div className={`rounded-xl border p-3 ${panel}`}>
           <div className="mb-2 flex items-center justify-between">
             <div className="text-xs font-bold">Recent alerts</div>
-            <button type="button" className="text-[11px] font-semibold text-sky-300" onClick={() => navigate('/alert-history')}>Open console</button>
+            <button type="button" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`} onClick={() => navigate('/alert-history')}>Open console</button>
           </div>
           {recent.length === 0 ? <div className={`text-[11px] ${muted}`}>No alerts stored yet.</div> : (
             <div className="space-y-1.5">
@@ -452,7 +457,7 @@ export default function OpsOverview({
                     <span className={`h-2 w-2 shrink-0 rounded-full ${tone}`} />
                     <span className="min-w-0 flex-1 truncate">{row.scenario_name || 'Alert'}</span>
                     <span className={muted}>{row.value || ''}</span>
-                    <button type="button" className="shrink-0 font-semibold text-sky-300 disabled:opacity-40" disabled={!!row.acknowledged_by} onClick={() => acknowledge(row)}>
+                    <button type="button" className={`shrink-0 font-bold disabled:opacity-40 ${dark ? 'text-sky-200' : 'text-sky-800'}`} disabled={!!row.acknowledged_by} onClick={() => acknowledge(row)}>
                       {row.acknowledged_by ? 'Ack' : 'Acknowledge'}
                     </button>
                   </div>
