@@ -44,6 +44,25 @@ interface LinkItem {
   url: string;
 }
 
+interface OcpCluster {
+  id: string;
+  short?: string;
+  label?: string;
+  total: number | null;
+  running: number | null;
+  notReady: number | null;
+  failed: number | null;
+  healthPct: number | null;
+  error?: string | null;
+}
+
+interface OcpHealth {
+  error?: string;
+  namespaces?: string[];
+  clusters?: OcpCluster[];
+  overall?: { healthPct: number | null; total: number; running: number; notReady: number; failed: number } | null;
+}
+
 interface Props {
   scenarios: Scenario[];
   refreshKey: number;
@@ -59,6 +78,13 @@ interface Props {
   refreshMs?: number;
   onRefreshMs?: (ms: number) => void;
   connectionId?: string | null;
+}
+
+function pctTone(value: number | null | undefined, dark: boolean) {
+  if (value == null) return dark ? 'text-slate-300' : 'text-slate-600';
+  if (value >= 80) return dark ? 'text-emerald-200' : 'text-emerald-800';
+  if (value >= 60) return dark ? 'text-amber-200' : 'text-amber-800';
+  return dark ? 'text-rose-200' : 'text-rose-700';
 }
 
 function clock(date: Date | null) {
@@ -127,6 +153,7 @@ export default function OpsOverview({
   const [solace, setSolace] = useState<QueueDirectory | null>(null);
   const [solaceError, setSolaceError] = useState('');
   const [links, setLinks] = useState<LinkItem[]>([]);
+  const [ocp, setOcp] = useState<OcpHealth | null>(null);
 
   const visible = useMemo(() => {
     const needle = checkQuery.trim().toLowerCase();
@@ -203,6 +230,11 @@ export default function OpsOverview({
     }).catch(() => {
       if (!stop) setLinks([]);
     });
+    api.get<OcpHealth>('/ocp/health').then((response) => {
+      if (!stop) setOcp(response.data || null);
+    }).catch((error: any) => {
+      if (!stop) setOcp({ error: error?.response?.data?.error || 'OpenShift summary is unavailable', clusters: [] });
+    });
     return () => {
       stop = true;
     };
@@ -230,7 +262,7 @@ export default function OpsOverview({
     if (connectionName && counts.ungraded) lines.push(`${counts.ungraded} check${counts.ungraded === 1 ? ' has' : 's have'} no graded result yet.`);
     if (attention) lines.push(`${attention} Solace queue${attention === 1 ? '' : 's'} need attention in the directory.`);
     if (!lines.length) lines.push(graded ? 'Graded checks are healthy, and no open alert is waiting.' : 'Checks are loaded. Results appear after the active database returns them.');
-    lines.push('Host CPU, memory, disk, and OpenShift capacity are not collected here.');
+    lines.push('Host CPU, memory, disk, and OpenShift node capacity are not collected here.');
     return lines;
   }, [connectionName, counts, attention, graded]);
 
@@ -379,14 +411,35 @@ export default function OpsOverview({
           )}
         </button>
         <article className={`rounded-xl border-l-4 p-3 ${dark ? 'border-orange-400 bg-orange-950' : 'border-orange-500 bg-orange-50'}`}>
-          <div className="flex items-center gap-1.5 text-sm font-bold"><Activity size={16} className={dark ? 'text-orange-300' : 'text-orange-700'} /> OpenShift (OCP) health</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-bold"><Activity size={16} className={dark ? 'text-orange-300' : 'text-orange-700'} /> OpenShift (OCP) health</div>
+            {ocp?.overall?.healthPct != null ? <div className={`text-base font-bold tabular-nums ${pctTone(ocp.overall.healthPct, dark)}`}>{ocp.overall.healthPct}%</div> : null}
+          </div>
+          {ocp?.clusters?.length ? (
+            <div className="mt-1.5 space-y-1.5">
+              {ocp.clusters.map((cluster) => (
+                <div key={cluster.id} title={cluster.error || cluster.label || cluster.short}>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-bold">{cluster.short || cluster.id}</span>
+                    <span className={`text-sm font-bold tabular-nums ${pctTone(cluster.healthPct, dark)}`}>{cluster.healthPct == null ? '—' : `${cluster.healthPct}%`}</span>
+                  </div>
+                  <div className={`text-[11px] ${muted}`}>
+                    {cluster.total == null
+                      ? (cluster.error || 'No live summary')
+                      : `ready ${cluster.running ?? 0} · not ready ${cluster.notReady ?? 0} · failed ${cluster.failed ?? 0}`}
+                  </div>
+                </div>
+              ))}
+              {ocp.namespaces?.length ? <div className={`text-[11px] ${muted}`}>Projects {ocp.namespaces.join(', ')}</div> : null}
+            </div>
+          ) : <div className={`mt-1.5 text-xs ${muted}`}>{ocp?.error || 'OpenShift summary is not loaded yet.'}</div>}
           {ocpLinks.length ? (
             <div className="mt-1.5 flex flex-col gap-1">
-              {ocpLinks.slice(0, 3).map((link) => (
-                <a key={link.id} href={link.url} target="_blank" rel="noopener noreferrer" className={`truncate text-sm font-bold hover:underline ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{link.label}</a>
+              {ocpLinks.slice(0, 2).map((link) => (
+                <a key={link.id} href={link.url} target="_blank" rel="noopener noreferrer" className={`truncate text-xs font-bold hover:underline ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{link.label}</a>
               ))}
             </div>
-          ) : <div className={`mt-1.5 text-xs ${muted}`}>No OpenShift link is saved. Node, pod, and capacity figures are not collected.</div>}
+          ) : null}
         </article>
       </div>
 
