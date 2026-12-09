@@ -1,21 +1,20 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
-  AlertTriangle,
-  Bell,
   Boxes,
   Database,
   Download,
   Moon,
   RefreshCcw,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 import type { Scenario } from '../lib/types';
 import { gradeScenario, nocBrief, tallyBands } from './CategoryVisibility';
+import RecordsWindow from './RecordsWindow';
+import { isOrderScenario, isPipScenario, isSanityScenario, normCategory, OpsDetailTable, PipHealth, ProvisioningRecovery, SanityHealth } from './OpsWidgets';
 
 const OpsCharts = lazy(() => import('./OpsCharts'));
 
@@ -57,6 +56,9 @@ interface Props {
   canSettings: boolean;
   canReco: boolean;
   showCheckFilter?: boolean;
+  refreshMs?: number;
+  onRefreshMs?: (ms: number) => void;
+  connectionId?: string | null;
 }
 
 function clock(date: Date | null) {
@@ -110,17 +112,36 @@ export default function OpsOverview({
   canSettings,
   canReco,
   showCheckFilter = true,
+  refreshMs = 60000,
+  onRefreshMs,
+  connectionId,
 }: Props) {
   const navigate = useNavigate();
-  const [dark, setDark] = useState(() => localStorage.getItem('udp_ops_theme') === 'dark');
+  const [dark, setDark] = useState(() => localStorage.getItem('udp_ops_theme') !== 'light');
+  const [scope, setScope] = useState('all');
+  const [lobPick, setLobPick] = useState('all');
+  const [alertLevel, setAlertLevel] = useState('all');
+  const [alertDomain, setAlertDomain] = useState('all');
+  const [records, setRecords] = useState<Scenario | null>(null);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [solace, setSolace] = useState<QueueDirectory | null>(null);
   const [solaceError, setSolaceError] = useState('');
   const [links, setLinks] = useState<LinkItem[]>([]);
-  const baseline = useRef<Record<string, number> | null>(null);
-  const [trend, setTrend] = useState<Record<string, number>>({});
 
-  const counts = tallyBands(scenarios);
+  const visible = useMemo(() => {
+    const needle = checkQuery.trim().toLowerCase();
+    return scenarios.filter((scenario) => {
+      const lob = (scenario.lob || '').trim() || 'Unassigned';
+      if (lobPick !== 'all' && lob !== lobPick) return false;
+      const category = normCategory(scenario.category);
+      if (scope === 'bill' && !/bill[\s-]*feed/i.test(category)) return false;
+      if (scope === 'noc' && !/^noc alert$/i.test(category)) return false;
+      if (scope === 'sanity' && !/^sanity$/i.test(category)) return false;
+      if (!needle) return true;
+      return `${scenario.name || ''} ${scenario.category || ''} ${scenario.lob || ''} ${scenario.description || ''}`.toLowerCase().includes(needle);
+    });
+  }, [scenarios, checkQuery, lobPick, scope]);
+  const counts = tallyBands(visible);
   const graded = counts.healthy + counts.warning + counts.critical;
   const healthPct = graded ? Math.round((counts.healthy / graded) * 100) : null;
   const lobs = useMemo(() => {
@@ -135,14 +156,26 @@ export default function OpsOverview({
   const withResult = scenarios.filter((scenario) => (scenario.snapshot?.rows?.length || 0) > 0).length;
   const fetched = latestFetch(scenarios);
   const now = Date.now();
-  const alertsLastHour = alerts.filter((row) => {
+  const alertsIn = (hours: number) => alerts.filter((row) => {
     const stamp = Date.parse(row.created_at || '');
-    return Number.isFinite(stamp) && stamp >= now - 3600000;
+    return Number.isFinite(stamp) && stamp >= now - hours * 3600000;
   }).length;
-  const alertsPrevHour = alerts.filter((row) => {
-    const stamp = Date.parse(row.created_at || '');
-    return Number.isFinite(stamp) && stamp >= now - 7200000 && stamp < now - 3600000;
-  }).length;
+  const alertRank = (row: AlertRow) => {
+    if (row.resolved_at) return 'cleared';
+    const level = String(row.level || '').toLowerCase();
+    if (level === 'critical') return 'critical';
+    if (level === 'warning' || level === 'major') return 'major';
+    return 'minor';
+  };
+  const alertDomains = Array.from(new Set(alerts.map((row) => (row.category || '').trim()).filter(Boolean))).sort();
+  const alertPool = alerts.filter((row) => {
+    if (alertDomain !== 'all' && (row.category || '') !== alertDomain) return false;
+    const needle = checkQuery.trim().toLowerCase();
+    if (!needle) return true;
+    return `${row.scenario_name || ''} ${row.category || ''} ${row.level || ''}`.toLowerCase().includes(needle);
+  });
+  const shownAlerts = alertPool.filter((row) => alertLevel === 'all' || alertRank(row) === alertLevel);
+  const alertCount = (rank: string) => alertPool.filter((row) => alertRank(row) === rank).length;
   const queueCount = solace?.queues?.length || 0;
   const attention = solace?.attention || 0;
   const waitingMessages = (solace?.queues || []).reduce((sum, queue) => sum + (Number(queue.messages) || 0), 0);
@@ -175,33 +208,19 @@ export default function OpsOverview({
     };
   }, [refreshKey]);
 
-  const cards = useMemo(
-    () => [
-      { key: 'health', label: 'Platform health', value: healthPct == null ? '—' : `${healthPct}%`, numeric: healthPct ?? 0, hint: graded ? `${counts.healthy} of ${graded} graded checks` : 'No graded check yet', icon: ShieldCheck },
-      { key: 'critical', label: 'Critical checks', value: String(counts.critical), numeric: counts.critical, hint: 'From saved thresholds', icon: AlertTriangle },
-      { key: 'warning', label: 'Warning checks', value: String(counts.warning), numeric: counts.warning, hint: 'From saved thresholds', icon: AlertTriangle },
-      { key: 'incidents', label: 'Open alerts', value: String(openAlerts), numeric: openAlerts, hint: alertsLastHour === alertsPrevHour ? 'Same as the previous hour' : `${alertsLastHour} this hour, ${alertsPrevHour} the hour before`, icon: Bell },
-      { key: 'age', label: 'Latest result', value: age(fetched), numeric: fetched ? Math.floor((Date.now() - fetched.getTime()) / 60000) : 0, hint: clock(fetched), icon: Activity },
-      { key: 'lobs', label: 'Customer units', value: String(lobs.length || scenarios.length), numeric: lobs.length || scenarios.length, hint: lobs.length ? lobs.join(', ') : `${scenarios.length} checks, no LOB set`, icon: Boxes },
-    ],
-    [healthPct, graded, counts, openAlerts, alertsLastHour, alertsPrevHour, fetched, lobs, scenarios.length]
-  );
-
-  const signature = cards.map((card) => card.numeric).join(',');
-  useEffect(() => {
-    const next: Record<string, number> = {};
-    cards.forEach((card) => {
-      next[card.key] = card.numeric;
-    });
-    if (baseline.current) {
-      const delta: Record<string, number> = {};
-      cards.forEach((card) => {
-        delta[card.key] = card.numeric - (baseline.current?.[card.key] ?? card.numeric);
-      });
-      setTrend(delta);
+  const orderScenarios = visible.filter(isOrderScenario);
+  const orderCounts = tallyBands(orderScenarios);
+  const orderGraded = orderCounts.healthy + orderCounts.warning + orderCounts.critical;
+  const orderPct = orderGraded ? Math.round((orderCounts.healthy / orderGraded) * 100) : null;
+  const pipCount = visible.filter(isPipScenario).length;
+  const sanityFlagged = visible.filter((scenario) => isSanityScenario(scenario) && (gradeScenario(scenario) === 'critical' || gradeScenario(scenario) === 'warning')).length;
+  const openRecords = (scenario: Scenario) => {
+    if (!String(scenario.detail_query || '').trim()) {
+      navigate(scenario.category ? `/alert-states?category=${encodeURIComponent(scenario.category)}&focus=${encodeURIComponent(scenario.id)}` : `/alert-states?focus=${encodeURIComponent(scenario.id)}`);
+      return;
     }
-    baseline.current = next;
-  }, [signature]);
+    setRecords(scenario);
+  };
 
   const notes = useMemo(() => {
     const lines: string[] = [];
@@ -215,10 +234,10 @@ export default function OpsOverview({
     return lines;
   }, [connectionName, counts, attention, graded]);
 
-  const recent = alerts.slice(0, 6);
+  const recent = shownAlerts.slice(0, 6);
   const nocScenarios = useMemo(
-    () => scenarios.filter((scenario) => isNocAlertCategory(scenario.category)),
-    [scenarios]
+    () => visible.filter((scenario) => isNocAlertCategory(scenario.category)),
+    [visible]
   );
   const brief = useMemo(() => nocBrief(nocScenarios), [nocScenarios]);
   const categoryBrief = useMemo(() => {
@@ -268,40 +287,15 @@ export default function OpsOverview({
   const tile = dark ? 'border-slate-600 bg-slate-900 text-slate-100 hover:bg-slate-800' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50';
   const muted = dark ? 'text-slate-300' : 'text-slate-600';
   const panel = dark ? 'border-slate-700 bg-slate-900' : 'border-slate-200 bg-white';
-  const faces: Record<string, string> = dark
-    ? {
-        health: 'border-emerald-400 bg-emerald-950',
-        critical: 'border-rose-400 bg-rose-950',
-        warning: 'border-amber-400 bg-amber-950',
-        incidents: 'border-orange-400 bg-orange-950',
-        age: 'border-sky-400 bg-sky-950',
-        lobs: 'border-violet-400 bg-violet-950',
-      }
-    : {
-        health: 'border-emerald-400 bg-emerald-50',
-        critical: 'border-rose-400 bg-rose-50',
-        warning: 'border-amber-400 bg-amber-50',
-        incidents: 'border-orange-400 bg-orange-50',
-        age: 'border-sky-400 bg-sky-50',
-        lobs: 'border-violet-400 bg-violet-50',
-      };
-  const figures: Record<string, string> = dark
-    ? {
-        health: 'text-emerald-200',
-        critical: 'text-rose-200',
-        warning: 'text-amber-100',
-        incidents: 'text-orange-100',
-        age: 'text-sky-100',
-        lobs: 'text-violet-100',
-      }
-    : {
-        health: 'text-emerald-800',
-        critical: 'text-rose-700',
-        warning: 'text-amber-800',
-        incidents: 'text-orange-800',
-        age: 'text-sky-900',
-        lobs: 'text-violet-800',
-      };
+  const field = dark ? 'rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-xs font-semibold text-slate-100' : 'rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900';
+  const badges = [
+    { label: 'Health', value: healthPct == null ? '—' : `${healthPct}%`, title: graded ? `${counts.healthy} healthy of ${graded} graded checks` : 'No graded check yet', className: dark ? 'border-emerald-400 text-emerald-200' : 'border-emerald-600 text-emerald-800' },
+    { label: 'Critical', value: String(counts.critical), title: 'Checks at or past the critical threshold', className: dark ? 'border-rose-400 text-rose-200' : 'border-rose-600 text-rose-700' },
+    { label: 'Warning', value: String(counts.warning), title: 'Checks in the warning band', className: dark ? 'border-amber-400 text-amber-100' : 'border-amber-600 text-amber-800' },
+    { label: 'Open alerts', value: String(openAlerts), title: 'Alerts still queued, sending, or failed', className: dark ? 'border-orange-400 text-orange-100' : 'border-orange-600 text-orange-800' },
+    { label: 'PIP', value: String(pipCount), title: 'Provisioning in progress checks in this filter', className: dark ? 'border-sky-400 text-sky-100' : 'border-sky-700 text-sky-800' },
+    { label: 'Sanity', value: String(sanityFlagged), title: 'SANITY checks that are critical or warning', className: dark ? 'border-violet-400 text-violet-100' : 'border-violet-700 text-violet-800' },
+  ];
 
   return (
     <section className={`rounded-2xl border p-3 backdrop-blur-md ${shell}`}>
@@ -315,15 +309,38 @@ export default function OpsOverview({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {showCheckFilter ? (
-            <input
-              value={checkQuery}
-              onChange={(event) => onCheckQuery(event.target.value)}
-              placeholder="Filter checks"
-              className={`w-40 rounded-lg border px-2.5 py-1.5 text-xs ${dark ? 'border-white/10 bg-white/5 text-slate-100 placeholder:text-slate-500' : 'border-slate-200 bg-white text-slate-800'}`}
-            />
-          ) : null}
-          <button type="button" className={`rounded-lg border px-2 py-1.5 text-xs font-semibold ${tile}`} onClick={() => { const next = !dark; setDark(next); localStorage.setItem('udp_ops_theme', next ? 'dark' : 'light'); }}>
+          <input
+            value={checkQuery}
+            onChange={(event) => onCheckQuery(event.target.value)}
+            placeholder="Search checks and alerts"
+            className={`w-48 ${field}`}
+          />
+          <select className={field} value={scope} title="Limit the checks on this page" onChange={(event) => setScope(event.target.value)}>
+            <option value="all">All checks</option>
+            <option value="bill">Bill Feed</option>
+            <option value="noc">NOC alert</option>
+            <option value="sanity">SANITY</option>
+          </select>
+          <select className={field} value={lobPick} title="Customer unit" onChange={(event) => setLobPick(event.target.value)}>
+            <option value="all">All customer units</option>
+            {lobs.map((lob) => <option key={lob} value={lob}>{lob}</option>)}
+          </select>
+          <select
+            className={field}
+            title="How often the page reloads"
+            value={String(refreshMs)}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              localStorage.setItem('udp_ops_refresh_ms', String(next));
+              onRefreshMs?.(next);
+            }}
+          >
+            <option value="30000">Refresh 30 sec</option>
+            <option value="60000">Refresh 1 min</option>
+            <option value="300000">Refresh 5 min</option>
+            <option value="900000">Refresh 15 min</option>
+          </select>
+          <button type="button" className={`rounded-lg border px-2 py-1.5 text-xs font-semibold ${tile}`} title={dark ? 'Switch to light' : 'Switch to dark'} onClick={() => { const next = !dark; setDark(next); localStorage.setItem('udp_ops_theme', next ? 'dark' : 'light'); }}>
             {dark ? <Sun size={14} /> : <Moon size={14} />}
           </button>
           <button type="button" className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${tile}`} onClick={onRefresh}>
@@ -332,14 +349,28 @@ export default function OpsOverview({
         </div>
       </div>
 
-      <div className="mb-3 grid gap-2 md:grid-cols-3">
+      <div className="mb-3 flex flex-wrap gap-2">
+        {badges.map((badge) => (
+          <div key={badge.label} title={badge.title} className={`inline-flex items-baseline gap-2 rounded-full border bg-transparent px-3 py-1 ${badge.className}`}>
+            <span className="text-[11px] font-bold uppercase tracking-wide">{badge.label}</span>
+            <span className="text-lg font-bold tabular-nums leading-none">{badge.value}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="mb-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+        <button type="button" className={`rounded-xl border-l-4 p-3 text-left ${dark ? 'border-rose-400 bg-rose-950' : 'border-rose-600 bg-rose-50'}`} onClick={() => navigate('/alert-states?category=BILL_FEED')} title="Open Bill Feed">
+          <div className="text-sm font-bold">Order performance</div>
+          <div className="mt-1.5 text-base font-bold tabular-nums">{orderPct == null ? 'No graded order check' : `${orderPct}% healthy`}</div>
+          <div className={`mt-1 text-xs ${muted}`}>{orderScenarios.length} checks · critical {orderCounts.critical} · warning {orderCounts.warning}</div>
+        </button>
         <article className={`rounded-xl border-l-4 p-3 ${dark ? 'border-sky-400 bg-sky-950' : 'border-sky-500 bg-sky-50'}`}>
-          <div className="flex items-center gap-1.5 text-sm font-bold"><Database size={16} className={dark ? 'text-sky-300' : 'text-sky-700'} /> Database</div>
+          <div className="flex items-center gap-1.5 text-sm font-bold"><Database size={16} className={dark ? 'text-sky-300' : 'text-sky-700'} /> Database health</div>
           <div className="mt-1.5 text-base font-bold">{connectionName ? connectionName : 'Not selected'}</div>
           <div className={`mt-1 text-xs ${muted}`}>{withResult} of {scenarios.length} checks have a result. Sessions, tablespace, and CPU are not collected.</div>
         </article>
         <button type="button" className={`rounded-xl border-l-4 p-3 text-left ${dark ? 'border-violet-400 bg-violet-950' : 'border-violet-600 bg-violet-50'}`} onClick={() => navigate('/solace')}>
-          <div className="flex items-center gap-1.5 text-sm font-bold"><Boxes size={16} className={dark ? 'text-violet-300' : 'text-violet-700'} /> Solace</div>
+          <div className="flex items-center gap-1.5 text-sm font-bold"><Boxes size={16} className={dark ? 'text-violet-300' : 'text-violet-700'} /> Solace health</div>
           {solaceError ? <div className={`mt-1.5 text-xs ${muted}`}>{solaceError}</div> : (
             <>
               <div className="mt-1.5 text-base font-bold">{attention ? `${attention} queues need attention` : queueCount ? 'Queues are in the directory' : 'No queue snapshot'}</div>
@@ -348,7 +379,7 @@ export default function OpsOverview({
           )}
         </button>
         <article className={`rounded-xl border-l-4 p-3 ${dark ? 'border-orange-400 bg-orange-950' : 'border-orange-500 bg-orange-50'}`}>
-          <div className="flex items-center gap-1.5 text-sm font-bold"><Activity size={16} className={dark ? 'text-orange-300' : 'text-orange-700'} /> Cluster links</div>
+          <div className="flex items-center gap-1.5 text-sm font-bold"><Activity size={16} className={dark ? 'text-orange-300' : 'text-orange-700'} /> OpenShift (OCP) health</div>
           {ocpLinks.length ? (
             <div className="mt-1.5 flex flex-col gap-1">
               {ocpLinks.slice(0, 3).map((link) => (
@@ -359,55 +390,72 @@ export default function OpsOverview({
         </article>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-        {cards.map((card) => {
-          const Icon = card.icon;
-          const delta = trend[card.key] || 0;
-          const figure = card.key === 'age' ? 'text-2xl' : 'text-3xl';
-          return (
-            <div key={card.key} className={`rounded-xl border px-3 py-2.5 ${faces[card.key] || tile}`}>
-              {loading && scenarios.length === 0 ? (
-                <div className={`h-14 animate-pulse rounded-md ${dark ? 'bg-white/10' : 'bg-white/70'}`} />
-              ) : (
-                <>
-                  <div className={`flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
-                    <Icon size={14} className={figures[card.key]} />
-                    <span className="truncate">{card.label}</span>
-                  </div>
-                  <div className="mt-1.5 flex items-end justify-between gap-2">
-                    <div className={`${figure} font-bold tabular-nums leading-none ${figures[card.key]}`}>{card.value}</div>
-                    {delta ? <div className={`text-xs font-bold ${dark ? 'text-slate-100' : 'text-slate-800'}`}>{delta > 0 ? `↑${delta}` : `↓${Math.abs(delta)}`}</div> : null}
-                  </div>
-                  <div className={`mt-1.5 text-xs leading-snug ${muted}`} title={card.hint}>{card.hint}</div>
-                </>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
       <Suspense fallback={<div className={`mt-3 h-40 animate-pulse rounded-xl border ${panel}`} />}>
-        <OpsCharts scenarios={scenarios} alerts={alerts} dark={dark} panel={panel} muted={muted} />
+        <OpsCharts scenarios={visible} alerts={shownAlerts} dark={dark} panel={panel} muted={muted} />
       </Suspense>
 
-      <div className={`mt-3 rounded-xl border p-3 ${panel}`}>
+      <ProvisioningRecovery scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+
+      <div className="mt-3 grid items-start gap-2 xl:grid-cols-3">
+      <div className={`rounded-xl border p-3 ${panel}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-sm font-bold">NOC alert summary</div>
             <div className={`text-xs ${muted}`}>
               {nocScenarios.length === 0 ? 'No NOC alert check is loaded' : brief.healthPct == null ? 'No graded NOC alert yet' : `${brief.healthPct}% of graded NOC alerts are healthy`}
               {' · '}
-              {brief.healReady} critical check{brief.healReady === 1 ? '' : 's'} can open records
-              {' · '}
               Oldest result {brief.oldestLabel}
             </div>
           </div>
           <button type="button" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`} onClick={() => navigate(nocScenarios[0]?.category ? `/alert-states?category=${encodeURIComponent(nocScenarios[0].category)}` : '/alert-states')}>Open Alert States</button>
         </div>
-        <div className={`mb-2 grid gap-2 text-xs md:grid-cols-3 ${muted}`}>
-          <div>Critical {brief.counts.critical} · Warning {brief.counts.warning} · Healthy {brief.counts.healthy}</div>
-          <div>Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing}</div>
-          <div>Over 1 hr {brief.buckets.stale} · No timestamp {brief.buckets.unknown}</div>
+        <div className="mb-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
+          <span className={muted}>Total {alertPool.length}</span>
+          <span className={dark ? 'text-rose-200' : 'text-rose-700'}>Critical {alertCount('critical')}</span>
+          <span className={dark ? 'text-amber-200' : 'text-amber-800'}>Major {alertCount('major')}</span>
+          <span className={muted}>Minor {alertCount('minor')}</span>
+          <span className={muted}>Cleared {alertCount('cleared')}</span>
+        </div>
+        <div className={`mb-2 text-xs ${muted}`} title="Alerts created in each window">
+          Last 1 hour {alertsIn(1)} · 6 hours {alertsIn(6)} · 12 hours {alertsIn(12)} · 24 hours {alertsIn(24)}
+        </div>
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          <select className={field} value={alertLevel} title="Filter alerts by severity" onChange={(event) => setAlertLevel(event.target.value)}>
+            <option value="all">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="major">Major</option>
+            <option value="minor">Minor</option>
+            <option value="cleared">Cleared</option>
+          </select>
+          <select className={field} value={alertDomain} title="Filter alerts by category" onChange={(event) => setAlertDomain(event.target.value)}>
+            <option value="all">All domains</option>
+            {alertDomains.map((domain) => <option key={domain} value={domain}>{domain}</option>)}
+          </select>
+          <button
+            type="button"
+            className={`rounded-md border px-2 py-1 text-[11px] font-bold ${dark ? 'border-slate-600 text-slate-100' : 'border-slate-300 text-slate-800'}`}
+            onClick={() => {
+              const lines = [['when', 'check', 'category', 'level', 'status', 'value'].join(',')];
+              shownAlerts.forEach((row) => {
+                const cells = [row.created_at || '', row.scenario_name || '', row.category || '', row.level || '', row.resolved_at ? 'cleared' : row.status || '', row.value || ''].map((value) => /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
+                lines.push(cells.join(','));
+              });
+              const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = 'noc-alerts.csv';
+              link.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            Excel
+          </button>
+        </div>
+        <div className={`mb-2 text-xs ${muted}`}>
+          Checks · critical {brief.counts.critical} · warning {brief.counts.warning} · healthy {brief.counts.healthy}
+          {' · '}
+          Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing} · over 1 hr {brief.buckets.stale}
         </div>
         {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No NOC alert check is loaded.</div> : (
           <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
@@ -440,6 +488,11 @@ export default function OpsOverview({
           </div>
         )}
       </div>
+      <PipHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+      <SanityHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} refreshKey={refreshKey} onOpen={openRecords} />
+      </div>
+
+      <OpsDetailTable scenarios={visible} dark={dark} muted={muted} panel={panel} onOpen={openRecords} />
 
       <div className="mt-3 grid gap-2 lg:grid-cols-[1.3fr_1fr]">
         <div className={`rounded-xl border p-3 ${panel}`}>
@@ -483,6 +536,7 @@ export default function OpsOverview({
         {canSettings ? <button type="button" className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${tile}`} onClick={() => navigate('/settings/oracle')}>Database settings</button> : null}
         <button type="button" className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${tile}`} onClick={exportChecks}><Download size={12} className="mr-1 inline" /> Export checks</button>
       </div>
+      {records ? <RecordsWindow scenario={records} connectionId={connectionId} onClose={() => setRecords(null)} /> : null}
     </section>
   );
 }

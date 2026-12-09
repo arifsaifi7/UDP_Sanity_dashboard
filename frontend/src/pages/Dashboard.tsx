@@ -157,6 +157,11 @@ export default function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
   const lastFocusedRef = useRef<string | null>(null);
 
+  const [refreshMs, setRefreshMs] = useState(() => {
+    const saved = Number(localStorage.getItem('udp_ops_refresh_ms'));
+    return [30000, 60000, 300000, 900000].includes(saved) ? saved : 60000;
+  });
+
   const load = async () => {
     setLoading(true);
     setLoadError('');
@@ -171,13 +176,16 @@ export default function Dashboard() {
     }
   };
 
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
   useEffect(() => {
     const timer = window.setInterval(() => {
-      load();
+      loadRef.current();
       setNonce((value) => value + 1);
-    }, 60000);
+    }, refreshMs);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [refreshMs]);
 
   useEffect(() => {
     api
@@ -412,6 +420,9 @@ export default function Dashboard() {
           canSettings={canSettings}
           canReco={canReco}
           showCheckFilter={false}
+          refreshMs={refreshMs}
+          onRefreshMs={setRefreshMs}
+          connectionId={active?.id}
         />
       ) : null}
 
