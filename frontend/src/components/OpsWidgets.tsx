@@ -140,68 +140,64 @@ export function ProvisioningRecovery({
     }),
   }));
 
+  const exportTrends = () => {
+    const hours = new Set<string>();
+    const body: Array<{ side: string; check: string; series: string; row: Record<string, unknown> }> = [];
+    groups.forEach((group) => {
+      group.items.forEach((scenario) => {
+        trendRows(scenario).forEach((row) => {
+          const keys = Object.keys(row);
+          const hourKeys = keys.filter((key) => /^H\d{1,2}$/i.test(key));
+          hourKeys.forEach((key) => hours.add(key));
+          const seriesKey = keys.find((key) => !hourKeys.includes(key)) || '';
+          body.push({ side: group.title, check: scenario.name, series: seriesKey ? String(row[seriesKey] ?? '') : scenario.name, row });
+        });
+      });
+    });
+    const columns = Array.from(hours).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    downloadCsv('trend-unbarring-resumption.csv', ['side', 'check', 'series', ...columns], body.map((item) => [item.side, item.check, item.series, ...columns.map((column) => item.row[column] ?? '')]));
+  };
+
   return (
-    <section className={`mt-3 rounded-xl border p-3 ${panel}`}>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-sm font-bold">Provisioning & recovery health</div>
-          <div className={`text-xs ${muted}`}>Hourly series from the Trend category. Click a title to open that check.</div>
-        </div>
-        <ExportButton
-          dark={dark}
-          onClick={() => {
-            const hours = new Set<string>();
-            const body: Array<{ side: string; check: string; series: string; row: Record<string, unknown> }> = [];
-            groups.forEach((group) => {
-              group.items.forEach((scenario) => {
-                trendRows(scenario).forEach((row) => {
-                  const keys = Object.keys(row);
-                  const hourKeys = keys.filter((key) => /^H\d{1,2}$/i.test(key));
-                  hourKeys.forEach((key) => hours.add(key));
-                  const seriesKey = keys.find((key) => !hourKeys.includes(key)) || '';
-                  body.push({ side: group.title, check: scenario.name, series: seriesKey ? String(row[seriesKey] ?? '') : scenario.name, row });
-                });
-              });
-            });
-            const columns = Array.from(hours).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-            downloadCsv('trend-unbarring-resumption.csv', ['side', 'check', 'series', ...columns], body.map((item) => [item.side, item.check, item.series, ...columns.map((column) => item.row[column] ?? '')]));
-          }}
-        />
-      </div>
-      <div className="grid gap-3 lg:grid-cols-2">
-        {groups.map((group) => (
-          <div key={group.title} className={`rounded-xl border p-2 ${dark ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-slate-50'}`}>
-            <div className={`px-1 text-xs font-bold uppercase tracking-wide ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{group.title}</div>
-            {group.items.length === 0 ? (
-              <div className={`px-1 py-6 text-xs ${muted}`}>No {group.title.toLowerCase()} graph is saved in the Trend category.</div>
-            ) : group.items.map((scenario) => {
-              const rows = trendRows(scenario);
-              const chartScenario: Scenario = { ...scenario, chart_type: scenario.chart_type === 'bar' || scenario.chart_type === 'area' ? scenario.chart_type : 'line' };
-              return (
-                <div key={scenario.id} className="mt-1">
-                  <button type="button" className="px-1 text-left text-xs font-bold hover:underline" onClick={() => onOpen(scenario)} title="Open this Trend check">
-                    {scenario.name}
-                  </button>
-                  <div className={`mt-1 text-[11px] ${muted}`}>{scenario.description || 'Hourly count from the Trend category'}</div>
-                  <div className="mt-1 h-56 rounded-lg bg-white p-1">
-                    {rows.length ? (
-                      <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-slate-500">Opening the Trend graph…</div>}>
-                        <WidgetChart
-                          scenario={chartScenario}
-                          rows={rows}
-                          labelField={scenario.label_field || scenario.graph_label_field || null}
-                          valueField={scenario.value_field || scenario.graph_value_field || null}
-                        />
-                      </Suspense>
-                    ) : <div className="flex h-full items-center justify-center text-xs text-slate-500">No Trend result yet.</div>}
-                  </div>
-                </div>
-              );
-            })}
+    <>
+      {groups.map((group) => (
+        <div key={group.title} className={`flex h-full min-h-0 flex-col rounded-xl border p-3 ${panel}`}>
+          <div className="mb-1 flex items-start justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold">{group.title} trend</div>
+              <div className={`text-[11px] ${muted}`}>Hourly series from the Trend category</div>
+            </div>
+            <ExportButton dark={dark} onClick={exportTrends} />
           </div>
-        ))}
-      </div>
-    </section>
+          {group.items.length === 0 ? (
+            <div className={`flex min-h-[13rem] flex-1 items-center text-xs ${muted}`}>No {group.title.toLowerCase()} graph is saved in the Trend category.</div>
+          ) : group.items.map((scenario) => {
+            const rows = trendRows(scenario);
+            const chartScenario: Scenario = { ...scenario, chart_type: scenario.chart_type === 'bar' || scenario.chart_type === 'area' ? scenario.chart_type : 'line' };
+            return (
+              <div key={scenario.id} className="mt-1 flex min-h-0 flex-1 flex-col">
+                <button type="button" className="text-left text-xs font-bold hover:underline" onClick={() => onOpen(scenario)} title="Open this Trend check">
+                  {scenario.name}
+                </button>
+                <div className={`min-h-[13rem] flex-1`}>
+                  {rows.length ? (
+                    <Suspense fallback={<div className={`flex h-full items-center justify-center text-xs ${muted}`}>Opening the Trend graph…</div>}>
+                      <WidgetChart
+                        scenario={chartScenario}
+                        rows={rows}
+                        labelField={scenario.label_field || scenario.graph_label_field || null}
+                        valueField={scenario.value_field || scenario.graph_value_field || null}
+                        dark={dark}
+                      />
+                    </Suspense>
+                  ) : <div className={`flex h-full items-center justify-center text-xs ${muted}`}>No Trend result yet.</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </>
   );
 }
 

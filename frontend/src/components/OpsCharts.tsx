@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Area,
   AreaChart,
+  CartesianGrid,
   Cell,
   Pie,
   PieChart,
@@ -58,73 +59,72 @@ export default function OpsCharts({ scenarios, alerts, dark, panel, muted }: Pro
     });
     return buckets;
   }, [alerts]);
-  const tick = { fill: dark ? '#e2e8f0' : '#334155', fontSize: 12 };
+  const tick = { fill: dark ? '#cbd5e1' : '#334155', fontSize: 11 };
+  const tipStyle = {
+    background: dark ? '#020617' : '#fff',
+    border: dark ? '1px solid #475569' : '1px solid #e2e8f0',
+    borderRadius: 8,
+    fontSize: 12,
+    color: dark ? '#f8fafc' : '#0f172a',
+  };
 
   const healthPct = graded ? Math.round((counts.healthy / graded) * 100) : null;
+  const pctClass = healthPct == null ? muted : healthPct >= 80 ? (dark ? 'text-emerald-200' : 'text-emerald-800') : healthPct >= 60 ? (dark ? 'text-amber-200' : 'text-amber-800') : (dark ? 'text-rose-200' : 'text-rose-700');
 
   return (
-    <div className="mt-3 grid gap-2 xl:grid-cols-2">
-      <div className={`rounded-xl border p-3 ${panel}`}>
-        <div className="mb-2 flex items-center justify-between gap-2">
+    <>
+      <div className={`flex h-full flex-col rounded-xl border p-3 ${panel}`}>
+        <div className="mb-2 flex items-start justify-between gap-2">
           <div className="text-sm font-bold">Overall health</div>
-          <div className={`text-xs ${muted}`}>{scenarios.length} checks · {graded} graded</div>
+          <div className={`text-right text-[11px] leading-tight ${muted}`}>{scenarios.length} checks<br />{graded} graded</div>
         </div>
-        <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <div className={`text-3xl font-bold tabular-nums leading-none ${healthPct == null ? muted : healthPct >= 80 ? (dark ? 'text-emerald-200' : 'text-emerald-800') : healthPct >= 60 ? (dark ? 'text-amber-200' : 'text-amber-800') : (dark ? 'text-rose-200' : 'text-rose-700')}`}>{healthPct == null ? '—' : `${healthPct}%`}</div>
-            <div className={`mt-1 text-xs ${muted}`}>Healthy checks / graded checks</div>
-          </div>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-            <div className="font-bold text-emerald-700" style={{ color: BAND_COLOR.healthy }}>Healthy {counts.healthy}</div>
-            <div className="font-bold" style={{ color: BAND_COLOR.warning }}>Warning {counts.warning}</div>
-            <div className="font-bold" style={{ color: BAND_COLOR.critical }}>Critical {counts.critical}</div>
-            <div className={`font-bold ${muted}`}>Not graded {counts.ungraded}</div>
-          </div>
-        </div>
+        <div className={`text-3xl font-bold tabular-nums leading-none ${pctClass}`}>{healthPct == null ? '—' : `${healthPct}%`}</div>
+        <div className={`mt-1 text-[11px] ${muted}`}>Healthy checks / graded checks</div>
         {bandSlices.length ? (
-          <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-2">
-            <div className="h-32">
+          <>
+            <div className="mx-auto mt-1 h-28 w-28">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={bandSlices} dataKey="value" nameKey="name" innerRadius={32} outerRadius={52} paddingAngle={2} onClick={() => navigate('/alert-states')}>
+                  <Pie data={bandSlices} dataKey="value" nameKey="name" innerRadius={28} outerRadius={46} paddingAngle={2} onClick={() => navigate('/alert-states')}>
                     {bandSlices.map((slice) => <Cell key={slice.key} fill={BAND_COLOR[slice.key]} className="cursor-pointer" />)}
                   </Pie>
-                  <Tooltip />
+                  <Tooltip contentStyle={tipStyle} />
                 </PieChart>
               </ResponsiveContainer>
             </div>
-            <div className="space-y-1.5">
+            <div className="mt-2 space-y-1.5">
               {bandRows.map((row) => {
                 const share = scenarios.length ? Math.round((row.value / scenarios.length) * 100) : 0;
                 return (
                   <button key={row.key} type="button" className="block w-full text-left" onClick={() => navigate('/alert-states')}>
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold">{row.name}</span>
+                      <span className="font-semibold" style={{ color: BAND_COLOR[row.key] }}>{row.name}</span>
                       <span className="font-bold tabular-nums">{row.value}</span>
                     </div>
-                    <div className={`mt-0.5 h-2 overflow-hidden rounded-full ${dark ? 'bg-slate-700' : 'bg-slate-200'}`}>
+                    <div className={`mt-0.5 h-1.5 overflow-hidden rounded-full ${dark ? 'bg-slate-800' : 'bg-slate-200'}`}>
                       <div className="h-full rounded-full" style={{ width: `${share}%`, background: BAND_COLOR[row.key] }} />
                     </div>
                   </button>
                 );
               })}
             </div>
-          </div>
+          </>
         ) : <div className={`flex h-28 items-center text-xs ${muted}`}>No checks loaded.</div>}
       </div>
-      <div className={`rounded-xl border p-3 ${panel}`}>
+      <div className={`flex h-full min-h-0 flex-col rounded-xl border p-3 ${panel}`}>
         <div className="mb-1 text-sm font-bold">Alerts, last 12 hours</div>
-        <div className="h-36">
+        <div className="min-h-[13rem] flex-1">
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={alertHours} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
-              <XAxis dataKey="label" tick={tick} interval={2} />
-              <YAxis allowDecimals={false} tick={tick} />
-              <Tooltip />
-              <Area type="monotone" dataKey="count" stroke="#1d4ed8" fill="#93c5fd" fillOpacity={0.85} />
+            <AreaChart data={alertHours} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke={dark ? '#334155' : '#e2e8f0'} vertical={false} />
+              <XAxis dataKey="label" tick={tick} interval={1} />
+              <YAxis allowDecimals={false} tick={tick} width={28} />
+              <Tooltip contentStyle={tipStyle} />
+              <Area type="monotone" dataKey="count" name="Alerts" stroke={dark ? '#7dd3fc' : '#1d4ed8'} fill={dark ? '#38bdf8' : '#93c5fd'} fillOpacity={dark ? 0.28 : 0.85} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
         </div>
       </div>
-    </div>
+    </>
   );
 }

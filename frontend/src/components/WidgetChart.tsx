@@ -31,6 +31,12 @@ function sliceColor(name: string, index: number) {
   return LOB_COLORS[name.trim().toUpperCase()] || COLORS[index % COLORS.length];
 }
 
+function seriesStroke(name: string, index: number, dark?: boolean) {
+  const key = name.trim().toUpperCase().replace(/\s+\(\d+\)$/, '');
+  if (dark && key === 'BLACK') return '#f8fafc';
+  return LOB_COLORS[key] || COLORS[index % COLORS.length];
+}
+
 function formatCount(value: unknown) {
   const n = Number(value);
   if (!Number.isFinite(n)) return '';
@@ -89,22 +95,24 @@ function ChartTip({
   active,
   payload,
   label,
+  dark,
 }: {
   active?: boolean;
   payload?: Array<{ name?: string; value?: number | string; color?: string }>;
   label?: string | number;
+  dark?: boolean;
 }) {
   if (!active || !payload?.length) return null;
   const rows = payload.filter((item) => item.value != null && item.value !== '');
   if (!rows.length) return null;
   return (
-    <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs shadow-md">
-      {label != null && String(label) !== '' && <div className="mb-1 font-semibold text-slate-800">{label}</div>}
+    <div className={dark ? 'rounded-lg border border-slate-600 bg-slate-950 px-2.5 py-1.5 text-xs shadow-md' : 'rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs shadow-md'}>
+      {label != null && String(label) !== '' && <div className={`mb-1 font-semibold ${dark ? 'text-slate-100' : 'text-slate-800'}`}>{label}</div>}
       {rows.map((item, i) => (
         <div key={`${item.name}-${i}`} className="flex items-center gap-2 py-0.5">
-          <span className="h-2 w-2 rounded-full shrink-0" style={{ background: item.color || '#64748b' }} />
-          <span className="text-slate-500">{item.name}</span>
-          <span className="ml-2 font-semibold tabular-nums text-slate-800">{formatCount(item.value)}</span>
+          <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: item.color || '#64748b' }} />
+          <span className={dark ? 'text-slate-300' : 'text-slate-500'}>{item.name}</span>
+          <span className={`ml-2 font-semibold tabular-nums ${dark ? 'text-white' : 'text-slate-800'}`}>{formatCount(item.value)}</span>
         </div>
       ))}
     </div>
@@ -248,6 +256,7 @@ export default function WidgetChart({
   valueField,
   valueFields,
   onDrill,
+  dark = false,
 }: {
   scenario: Scenario;
   rows: Array<Record<string, any>>;
@@ -255,6 +264,7 @@ export default function WidgetChart({
   valueField: string | null;
   valueFields?: string[];
   onDrill?: (slice?: string) => void;
+  dark?: boolean;
 }) {
   const color = scenario.color || '#e60023';
   const chartType = scenario.chart_type;
@@ -349,16 +359,17 @@ export default function WidgetChart({
   }
 
   if (pivoted && chartType === 'bar') {
+    const strokeOf = (name: string, index: number) => (dark ? seriesStroke(name, index, true) : sliceColor(name, index));
     return (
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={pivoted.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="#e8eef5" vertical={false} />
-          <XAxis dataKey="x" interval={0} angle={-32} textAnchor="end" height={52} tick={{ fontSize: 10, fill: '#64748b' }} />
-          <YAxis tick={axisTick} tickFormatter={formatAxis} width={44} />
-          <Tooltip content={<ChartTip />} />
-          <Legend wrapperStyle={{ fontSize: 11 }} />
+        <BarChart data={pivoted.data} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke={dark ? '#334155' : '#e8eef5'} vertical={false} />
+          <XAxis dataKey="x" interval={dark ? 3 : 0} angle={-32} textAnchor="end" height={dark ? 36 : 52} tick={{ fontSize: 10, fill: dark ? '#cbd5e1' : '#64748b' }} />
+          <YAxis tick={dark ? { fontSize: 11, fill: '#cbd5e1' } : axisTick} tickFormatter={formatAxis} width={dark ? 36 : 44} />
+          <Tooltip content={<ChartTip dark={dark} />} />
+          <Legend wrapperStyle={{ fontSize: 11 }} formatter={(value) => <span style={{ color: dark ? '#e2e8f0' : '#334155' }}>{value}</span>} />
           {pivoted.series.map((name, i) => (
-            <Bar key={name} dataKey={name} fill={sliceColor(name, i)} radius={[4, 4, 0, 0]} maxBarSize={22} />
+            <Bar key={name} dataKey={name} fill={strokeOf(name, i)} radius={[4, 4, 0, 0]} maxBarSize={22} />
           ))}
         </BarChart>
       </ResponsiveContainer>
@@ -425,22 +436,23 @@ export default function WidgetChart({
   }
 
   if (pivoted && chartType === 'area') {
+    const strokeOf = (name: string, index: number) => (dark ? seriesStroke(name, index, true) : sliceColor(name, index));
     return (
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={pivoted.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="#e8eef5" vertical={false} />
-          <XAxis dataKey="x" interval={0} angle={-32} textAnchor="end" height={52} tick={{ fontSize: 10, fill: '#64748b' }} />
-          <YAxis tick={axisTick} tickFormatter={formatAxis} width={44} />
-          <Tooltip content={<ChartTip />} />
-          <Legend wrapperStyle={{ fontSize: 11 }} />
+        <AreaChart data={pivoted.data} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke={dark ? '#334155' : '#e8eef5'} vertical={false} />
+          <XAxis dataKey="x" interval={dark ? 3 : 0} angle={-32} textAnchor="end" height={dark ? 36 : 52} tick={{ fontSize: 10, fill: dark ? '#cbd5e1' : '#64748b' }} />
+          <YAxis tick={dark ? { fontSize: 11, fill: '#cbd5e1' } : axisTick} tickFormatter={formatAxis} width={dark ? 36 : 44} />
+          <Tooltip content={<ChartTip dark={dark} />} />
+          <Legend wrapperStyle={{ fontSize: 11 }} formatter={(value) => <span style={{ color: dark ? '#e2e8f0' : '#334155' }}>{value}</span>} />
           {pivoted.series.map((name, i) => (
             <Area
               key={name}
               type="monotone"
               dataKey={name}
-              stroke={sliceColor(name, i)}
-              fill={sliceColor(name, i)}
-              fillOpacity={0.15}
+              stroke={strokeOf(name, i)}
+              fill={strokeOf(name, i)}
+              fillOpacity={dark ? 0.18 : 0.15}
               strokeWidth={2}
             />
           ))}
@@ -459,10 +471,10 @@ export default function WidgetChart({
               <stop offset="100%" stopColor={color} stopOpacity={0.02} />
             </linearGradient>
           </defs>
-          <CartesianGrid stroke="#e8eef5" vertical={false} />
-          <XAxis dataKey={labelField as string} tick={{ fontSize: 11, fill: '#64748b' }} />
-          <YAxis tick={axisTick} tickFormatter={formatAxis} width={44} />
-          <Tooltip content={<ChartTip />} />
+          <CartesianGrid stroke={dark ? '#334155' : '#e8eef5'} vertical={false} />
+          <XAxis dataKey={labelField as string} tick={{ fontSize: 11, fill: dark ? '#cbd5e1' : '#64748b' }} />
+          <YAxis tick={dark ? { fontSize: 11, fill: '#cbd5e1' } : axisTick} tickFormatter={formatAxis} width={dark ? 36 : 44} />
+          <Tooltip content={<ChartTip dark={dark} />} />
           <Area type="monotone" dataKey={valueField as string} stroke={color} strokeWidth={2.5} fill={`url(#grad-${scenario.id})`} />
         </AreaChart>
       </ResponsiveContainer>
@@ -470,23 +482,24 @@ export default function WidgetChart({
   }
 
   if (pivoted) {
+    const strokeOf = (name: string, index: number) => (dark ? seriesStroke(name, index, true) : sliceColor(name, index));
     return (
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={pivoted.data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke="#e8eef5" vertical={false} />
-          <XAxis dataKey="x" interval={0} angle={-32} textAnchor="end" height={52} tick={{ fontSize: 10, fill: '#64748b' }} />
-          <YAxis tick={axisTick} tickFormatter={formatAxis} width={44} />
-          <Tooltip content={<ChartTip />} />
-          <Legend wrapperStyle={{ fontSize: 11 }} />
+        <LineChart data={pivoted.data} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+          <CartesianGrid stroke={dark ? '#334155' : '#e8eef5'} vertical={false} />
+          <XAxis dataKey="x" interval={dark ? 3 : 0} angle={-32} textAnchor="end" height={dark ? 36 : 52} tick={{ fontSize: 10, fill: dark ? '#cbd5e1' : '#64748b' }} />
+          <YAxis tick={dark ? { fontSize: 11, fill: '#cbd5e1' } : axisTick} tickFormatter={formatAxis} width={dark ? 36 : 44} />
+          <Tooltip content={<ChartTip dark={dark} />} />
+          <Legend wrapperStyle={{ fontSize: 11 }} formatter={(value) => <span style={{ color: dark ? '#e2e8f0' : '#334155' }}>{value}</span>} />
           {pivoted.series.map((name, i) => (
             <Line
               key={name}
               type="monotone"
               dataKey={name}
-              stroke={sliceColor(name, i)}
+              stroke={strokeOf(name, i)}
               strokeWidth={2.5}
-              dot={{ r: 2 }}
-              activeDot={{ r: 5 }}
+              dot={{ r: dark ? 0 : 2 }}
+              activeDot={{ r: 4 }}
             />
           ))}
         </LineChart>
@@ -497,11 +510,11 @@ export default function WidgetChart({
   return (
     <ResponsiveContainer width="100%" height="100%">
       <LineChart data={plotted} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-        <CartesianGrid stroke="#e8eef5" vertical={false} />
-        <XAxis dataKey={labelField as string} tick={{ fontSize: 11, fill: '#64748b' }} />
-        <YAxis tick={axisTick} tickFormatter={formatAxis} width={44} />
-        <Tooltip content={<ChartTip />} />
-        <Line type="monotone" dataKey={valueField as string} stroke={color} strokeWidth={2.5} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+        <CartesianGrid stroke={dark ? '#334155' : '#e8eef5'} vertical={false} />
+        <XAxis dataKey={labelField as string} tick={{ fontSize: 11, fill: dark ? '#cbd5e1' : '#64748b' }} />
+        <YAxis tick={dark ? { fontSize: 11, fill: '#cbd5e1' } : axisTick} tickFormatter={formatAxis} width={dark ? 36 : 44} />
+        <Tooltip content={<ChartTip dark={dark} />} />
+        <Line type="monotone" dataKey={valueField as string} stroke={color} strokeWidth={2.5} dot={{ r: dark ? 0 : 3 }} activeDot={{ r: 5 }} />
       </LineChart>
     </ResponsiveContainer>
   );

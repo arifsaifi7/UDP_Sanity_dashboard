@@ -390,11 +390,12 @@ export default function OpsOverview({
         </article>
       </div>
 
-      <Suspense fallback={<div className={`mt-3 h-40 animate-pulse rounded-xl border ${panel}`} />}>
-        <OpsCharts scenarios={visible} alerts={shownAlerts} dark={dark} panel={panel} muted={muted} />
-      </Suspense>
-
-      <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
+      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2 xl:grid-cols-4">
+        <Suspense fallback={<div className={`h-64 animate-pulse rounded-xl border md:col-span-2 ${panel}`} />}>
+          <OpsCharts scenarios={visible} alerts={shownAlerts} dark={dark} panel={panel} muted={muted} />
+        </Suspense>
+        <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
+      </div>
 
       <div className="mt-3 grid items-start gap-2 xl:grid-cols-3">
       <div className={`rounded-xl border p-3 ${panel}`}>
