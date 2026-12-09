@@ -394,7 +394,7 @@ export default function OpsOverview({
         <OpsCharts scenarios={visible} alerts={shownAlerts} dark={dark} panel={panel} muted={muted} />
       </Suspense>
 
-      <ProvisioningRecovery scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+      <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
 
       <div className="mt-3 grid items-start gap-2 xl:grid-cols-3">
       <div className={`rounded-xl border p-3 ${panel}`}>

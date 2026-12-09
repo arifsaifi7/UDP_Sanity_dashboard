@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { Scenario } from '../lib/types';
 import { gradeScenario, type HealthBand } from './CategoryVisibility';
 
-const STATUS_BANDS = ['Pending', 'In progress', 'Completed', 'Failed'] as const;
-type StatusBand = (typeof STATUS_BANDS)[number];
+const WidgetChart = lazy(() => import('./WidgetChart'));
 
 const AGE_BANDS = [
   { key: 'fresh', label: 'Fresh (0–15 min)', max: 15, color: '#059669' },
@@ -30,11 +29,20 @@ export function isOrderScenario(scenario: Scenario) {
 }
 
 export function recoverySide(scenario: Scenario): 'Unbarring' | 'Resumption' | null {
-  if (isPipScenario(scenario)) return null;
+  if (!/^trend$/i.test(normCategory(scenario.category))) return null;
   const text = `${scenario.name || ''} ${scenario.status_row || ''}`;
   if (/unbarr/i.test(text)) return 'Unbarring';
   if (/resum/i.test(text)) return 'Resumption';
   return null;
+}
+
+function trendRows(scenario: Scenario) {
+  const graph = scenario.snapshot?.graphRows || [];
+  const rows = scenario.snapshot?.rows || [];
+  const hours = (list: Array<Record<string, unknown>>) => list.some((row) => Object.keys(row).some((key) => /^H\d{1,2}$/i.test(key)));
+  if (hours(rows)) return rows;
+  if (hours(graph)) return graph;
+  return rows.length ? rows : graph;
 }
 
 export function scenarioCount(scenario: Scenario): number | null {
@@ -67,42 +75,6 @@ function ageLabel(minutes: number | null) {
   if (minutes < 1) return 'Just now';
   if (minutes < 60) return `${minutes} min`;
   return `${Math.floor(minutes / 60)} hr`;
-}
-
-function slicesOf(scenario: Scenario) {
-  const rows = scenario.snapshot?.graphRows || [];
-  if (!rows.length) return [] as Array<{ label: string; value: number }>;
-  const keys = Object.keys(rows[0] || {});
-  const labelKey = keys.find((key) => /status|state|error_message|remark|message|task/i.test(key)) || keys.find((key) => typeof rows[0][key] === 'string') || keys[0];
-  const valueKey = keys.find((key) => key !== labelKey && Number.isFinite(Number(rows[0][key])));
-  if (!labelKey || !valueKey) return [];
-  const merged = new Map<string, number>();
-  rows.forEach((row) => {
-    const label = String(row[labelKey] ?? '').trim();
-    const value = Number(row[valueKey]);
-    if (!label || !Number.isFinite(value)) return;
-    merged.set(label, (merged.get(label) || 0) + value);
-  });
-  return Array.from(merged.entries()).map(([label, value]) => ({ label, value }));
-}
-
-function statusBand(label: string): StatusBand | null {
-  const text = label.toLowerCase();
-  if (/fail|error|reject|abort/.test(text)) return 'Failed';
-  if (/complete|success|done|closed|finish/.test(text)) return 'Completed';
-  if (/progress|running|process/.test(text)) return 'In progress';
-  if (/pending|queue|wait|initiat/.test(text)) return 'Pending';
-  return null;
-}
-
-function trendOf(scenario: Scenario) {
-  const rows = scenario.snapshot?.graphRows?.length ? scenario.snapshot.graphRows : scenario.snapshot?.rows || [];
-  if (!rows.length) return { latest: scenarioCount(scenario), delta: null as number | null };
-  const keys = Object.keys(rows[0] || {}).filter((key) => /^H\d{1,2}$/i.test(key)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  if (keys.length < 2) return { latest: scenarioCount(scenario), delta: null };
-  const series = keys.map((key) => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0));
-  const latest = series[series.length - 1];
-  return { latest, delta: latest - series[series.length - 2] };
 }
 
 function rowAgeMinutes(row: Record<string, unknown>) {
@@ -159,74 +131,73 @@ export function ProvisioningRecovery({
   onOpen: (scenario: Scenario) => void;
 }) {
   const needle = query.trim().toLowerCase();
-  const groups = (['Unbarring', 'Resumption'] as const).map((title) => {
-    const items = scenarios.filter((scenario) => recoverySide(scenario) === title && (!needle || `${scenario.name} ${scenario.lob || ''}`.toLowerCase().includes(needle)));
-    const buckets: Record<StatusBand, number> = { Pending: 0, 'In progress': 0, Completed: 0, Failed: 0 };
-    let matched = false;
-    items.forEach((scenario) => {
-      slicesOf(scenario).forEach((slice) => {
-        const band = statusBand(slice.label);
-        if (!band) return;
-        matched = true;
-        buckets[band] += slice.value;
-      });
-    });
-    const total = STATUS_BANDS.reduce((sum, band) => sum + buckets[band], 0);
-    return { title, items, buckets, matched, total };
-  });
+  const groups = (['Unbarring', 'Resumption'] as const).map((title) => ({
+    title,
+    items: scenarios.filter((scenario) => {
+      if (recoverySide(scenario) !== title) return false;
+      if (!needle) return true;
+      return `${scenario.name || ''} ${scenario.description || ''}`.toLowerCase().includes(needle);
+    }),
+  }));
 
   return (
     <section className={`mt-3 rounded-xl border p-3 ${panel}`}>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-sm font-bold">Provisioning & recovery health</div>
-          <div className={`text-xs ${muted}`}>Unbarring and resumption counts from the saved check results. Click a check to open its records.</div>
+          <div className={`text-xs ${muted}`}>Hourly series from the Trend category. Click a title to open that check.</div>
         </div>
         <ExportButton
           dark={dark}
           onClick={() => {
-            const rows = groups.flatMap((group) => group.items.map((scenario) => {
-              const trend = trendOf(scenario);
-              return [group.title, scenario.name, gradeScenario(scenario), scenarioCount(scenario) ?? '', trend.delta ?? ''];
-            }));
-            downloadCsv('provisioning-recovery.csv', ['side', 'check', 'grade', 'count', 'trend'], rows);
+            const hours = new Set<string>();
+            const body: Array<{ side: string; check: string; series: string; row: Record<string, unknown> }> = [];
+            groups.forEach((group) => {
+              group.items.forEach((scenario) => {
+                trendRows(scenario).forEach((row) => {
+                  const keys = Object.keys(row);
+                  const hourKeys = keys.filter((key) => /^H\d{1,2}$/i.test(key));
+                  hourKeys.forEach((key) => hours.add(key));
+                  const seriesKey = keys.find((key) => !hourKeys.includes(key)) || '';
+                  body.push({ side: group.title, check: scenario.name, series: seriesKey ? String(row[seriesKey] ?? '') : scenario.name, row });
+                });
+              });
+            });
+            const columns = Array.from(hours).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+            downloadCsv('trend-unbarring-resumption.csv', ['side', 'check', 'series', ...columns], body.map((item) => [item.side, item.check, item.series, ...columns.map((column) => item.row[column] ?? '')]));
           }}
         />
       </div>
       <div className="grid gap-3 lg:grid-cols-2">
         {groups.map((group) => (
-          <div key={group.title}>
-            <div className={`text-xs font-bold uppercase tracking-wide ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{group.title}</div>
-            {group.matched ? (
-              <div className="mt-1 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                {STATUS_BANDS.map((band) => {
-                  const share = group.total ? Math.round((group.buckets[band] / group.total) * 100) : 0;
-                  const tone = band === 'Failed' ? (dark ? 'text-rose-200' : 'text-rose-700') : band === 'In progress' ? (dark ? 'text-amber-200' : 'text-amber-800') : band === 'Completed' ? (dark ? 'text-emerald-200' : 'text-emerald-800') : muted;
-                  return (
-                    <div key={band} className={`rounded-lg border px-2 py-1.5 ${dark ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-slate-50'}`} title={`${band}: ${group.buckets[band].toLocaleString()} (${share}%)`}>
-                      <div className={`text-[11px] font-bold ${tone}`}>{band}</div>
-                      <div className="text-lg font-bold tabular-nums leading-none">{group.buckets[band].toLocaleString()}</div>
-                      <div className={`text-[11px] ${muted}`}>{share}%</div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : <div className={`mt-1 text-xs ${muted}`}>Saved results do not label pending, in progress, completed, or failed. The checks are listed below.</div>}
-            <div className="mt-2 space-y-1">
-              {group.items.length === 0 ? <div className={`text-xs ${muted}`}>No {group.title.toLowerCase()} check in this filter.</div> : group.items.map((scenario) => {
-                const trend = trendOf(scenario);
-                const band = gradeScenario(scenario);
-                return (
-                  <button key={scenario.id} type="button" className="flex w-full items-center justify-between gap-2 text-left text-xs" onClick={() => onOpen(scenario)} title="Open the records for this check">
-                    <span className="truncate font-semibold">{scenario.name}</span>
-                    <span className={`shrink-0 font-bold tabular-nums ${bandClass(band, dark)}`}>
-                      {trend.latest == null ? '—' : trend.latest.toLocaleString()}
-                      {trend.delta == null ? '' : ` ${trend.delta > 0 ? '↑' : trend.delta < 0 ? '↓' : '·'}${Math.abs(trend.delta).toLocaleString()}`}
-                    </span>
+          <div key={group.title} className={`rounded-xl border p-2 ${dark ? 'border-slate-700 bg-slate-950' : 'border-slate-200 bg-slate-50'}`}>
+            <div className={`px-1 text-xs font-bold uppercase tracking-wide ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{group.title}</div>
+            {group.items.length === 0 ? (
+              <div className={`px-1 py-6 text-xs ${muted}`}>No {group.title.toLowerCase()} graph is saved in the Trend category.</div>
+            ) : group.items.map((scenario) => {
+              const rows = trendRows(scenario);
+              const chartScenario: Scenario = { ...scenario, chart_type: scenario.chart_type === 'bar' || scenario.chart_type === 'area' ? scenario.chart_type : 'line' };
+              return (
+                <div key={scenario.id} className="mt-1">
+                  <button type="button" className="px-1 text-left text-xs font-bold hover:underline" onClick={() => onOpen(scenario)} title="Open this Trend check">
+                    {scenario.name}
                   </button>
-                );
-              })}
-            </div>
+                  <div className={`mt-1 text-[11px] ${muted}`}>{scenario.description || 'Hourly count from the Trend category'}</div>
+                  <div className="mt-1 h-56 rounded-lg bg-white p-1">
+                    {rows.length ? (
+                      <Suspense fallback={<div className="flex h-full items-center justify-center text-xs text-slate-500">Opening the Trend graph…</div>}>
+                        <WidgetChart
+                          scenario={chartScenario}
+                          rows={rows}
+                          labelField={scenario.label_field || scenario.graph_label_field || null}
+                          valueField={scenario.value_field || scenario.graph_value_field || null}
+                        />
+                      </Suspense>
+                    ) : <div className="flex h-full items-center justify-center text-xs text-slate-500">No Trend result yet.</div>}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ))}
       </div>
