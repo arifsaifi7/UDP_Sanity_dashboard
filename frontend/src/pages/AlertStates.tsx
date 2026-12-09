@@ -444,7 +444,7 @@ export default function AlertStates() {
         <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-slate-400 mb-2">
           <Filter size={12} /> Categories
         </div>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-0.5">
           {sidebarCategories.map((c) => {
             const members = scenarios.filter((item) => (item.category || 'General') === c);
             const counts = tallyBands(members);
@@ -466,7 +466,7 @@ export default function AlertStates() {
                   );
                 }}
                 title={`${counts.critical} critical, ${counts.warning} warning, ${counts.healthy} healthy, ${counts.ungraded} not graded`}
-                className={`flex w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition ${
+                className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-[15px] font-bold transition ${
                   selected
                     ? 'border-transparent text-white shadow-sm'
                     : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'

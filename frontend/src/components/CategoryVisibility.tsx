@@ -77,7 +77,7 @@ const CHECK_GROUPS: Array<{ title: string; names: string[] }> = [
   },
 ];
 
-const CHECK_ROW = 'md:grid-cols-[minmax(0,0.82fr)_64px_88px_minmax(180px,1.45fr)_minmax(72px,0.38fr)_64px_100px_minmax(150px,0.9fr)]';
+const CHECK_ROW = 'md:grid-cols-[minmax(0,1.05fr)_56px_76px_minmax(110px,0.72fr)_minmax(64px,0.32fr)_58px_92px_minmax(120px,0.7fr)]';
 
 function checkKey(name: string) {
   return name.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -279,13 +279,13 @@ function SliceBar({
         {parts.map((part, index) => {
           const value = Math.max(part.value, 0);
           const share = (value / total) * 100;
-          const showCount = share >= 8;
+          const showCount = share >= 12;
           return (
             <button
               key={part.label}
               type="button"
               title={`${part.label}: ${formatCount(value)}${threshold == null ? '' : ` · threshold ${formatCount(threshold)}`}`}
-              className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold leading-none text-white"
+              className="flex min-w-[8px] items-center justify-center text-[13px] font-bold leading-none text-white"
               style={{
                 flex: `${value} 1 0%`,
                 background: part.color,
@@ -305,7 +305,7 @@ function SliceBar({
 function DistributionBar({ split }: { split: Split }) {
   if (split.mode === 'empty') {
     return (
-      <div className="flex h-5 w-full items-center justify-center rounded-full bg-slate-200 text-[11px] text-slate-400">
+      <div className="flex h-5 w-full items-center justify-center rounded-full bg-slate-200 text-[13px] text-slate-400">
         Not graded
       </div>
     );
@@ -327,7 +327,7 @@ function DistributionBar({ split }: { split: Split }) {
         return (
           <div
             key={part.band}
-            className="flex min-w-[8px] items-center justify-center text-[11px] font-semibold leading-none text-white"
+            className="flex min-w-[8px] items-center justify-center text-[13px] font-bold leading-none text-white"
             style={{ width: `${share * 100}%`, background: BAND_COLOR[part.band] }}
           >
             {barText(split, part.band, share)}
@@ -917,15 +917,15 @@ export default function CategoryVisibility({
                   return (
                     <div
                       key={scenario.id}
-                      className={`grid w-full grid-cols-1 items-center gap-1.5 border-b border-slate-100 px-4 py-1 last:border-b-0 hover:bg-slate-50 ${CHECK_ROW} md:gap-2`}
+                      className={`grid w-full grid-cols-1 items-center gap-1 border-b border-slate-100 px-3 py-0.5 last:border-b-0 hover:bg-slate-50 ${CHECK_ROW} md:gap-1.5`}
                     >
                       <button type="button" className="min-w-0 text-left" onClick={() => openRecords(scenario)}>
-                        <span className="block truncate text-sm font-medium text-slate-900">{scenario.name}</span>
+                        <span className="block truncate text-[15px] font-bold text-slate-900">{scenario.name}</span>
                       </button>
-                      <span className="text-sm font-semibold text-slate-800">
+                      <span className="text-[13px] font-bold text-slate-800">
                         {thresholdLines(scenario) ? formatCount(thresholdLines(scenario)!.threshold) : '—'}
                       </span>
-                      <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>
+                      <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-bold ${BAND_BADGE[band]}`}>
                         {BAND_LABEL[band]}
                       </span>
                       {segments ? (
@@ -935,12 +935,12 @@ export default function CategoryVisibility({
                       ) : (
                         <DistributionBar split={split} />
                       )}
-                      <button type="button" className="text-left text-xs font-semibold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
+                      <button type="button" className="text-left text-[13px] font-bold text-slate-800 underline-offset-2 hover:underline md:text-right" onClick={() => openRecords(scenario)}>
                         {segments ? formatCount(segments.total) : captionOf(scenario, split, note)}
                       </button>
-                      <span className="text-xs text-slate-600">{ageLabel(resultAgeMs(scenario))}</span>
-                      <span className="text-xs font-semibold text-slate-800" title={decision.detail}>{decision.label}</span>
-                      <span className="truncate text-[11px] font-semibold text-sky-700 md:text-right" title={detail}>{detail}</span>
+                      <span className="text-[13px] font-semibold text-slate-700">{ageLabel(resultAgeMs(scenario))}</span>
+                      <span className="text-[13px] font-bold text-slate-800" title={decision.detail}>{decision.label}</span>
+                      <span className="truncate text-xs font-semibold text-sky-700 md:text-right" title={detail}>{detail}</span>
                     </div>
                   );
                 })}

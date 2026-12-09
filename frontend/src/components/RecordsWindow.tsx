@@ -203,43 +203,49 @@ export default function RecordsWindow({
       fill
       frame="h-[64vh] max-h-[64vh]"
       extra={
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex flex-nowrap items-center justify-end gap-1.5">
           {facetValues.length > 1 ? (
-            <select className="input h-8 max-w-[10rem] text-xs" value={facet} onChange={(event) => setFacet(event.target.value)}>
+            <select className="input h-9 px-2 text-[11px]" style={{ width: '8.5rem' }} title={facet ? facet : `All ${facetColumn}`} value={facet} onChange={(event) => setFacet(event.target.value)}>
               <option value="">All {facetColumn}</option>
               {facetValues.map((value) => (
                 <option key={value} value={value}>{value}</option>
               ))}
             </select>
           ) : null}
-          <div className="relative">
-            <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input className="input h-8 w-44 pl-7 text-xs" value={query} placeholder="Search" onChange={(event) => setQuery(event.target.value)} />
+          <div className="relative" style={{ width: '8.5rem' }}>
+            <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input className="input h-9 pl-7 text-xs" value={query} placeholder="Search" onChange={(event) => setQuery(event.target.value)} />
           </div>
-          <button type="button" className="btn-secondary" disabled={!shown.length || loading} onClick={copyShown}>
+          <button type="button" className="btn-secondary h-9 px-2.5 text-xs" disabled={!shown.length || loading} onClick={copyShown}>
             <Copy size={14} /> Copy
           </button>
           <button
             type="button"
-            className="btn-primary !bg-brand-primary"
+            className="btn-primary h-9 px-2.5 text-xs !bg-brand-primary"
             disabled={!rows.length || loading}
             onClick={() => downloadCsv(`${scenario.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'records'}-records.csv`, columns, shown)}
           >
-            <Download size={14} /> Download CSV
+            <Download size={14} /> CSV
           </button>
           {admin ? (
-            <div className="flex min-w-[11rem] flex-col gap-1">
+            <>
               <button
                 type="button"
-                className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
                 disabled={!healJobId || healing || (loading && !rows.length)}
                 onClick={runHeal}
               >
-                {healing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                {healing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
                 Heal
               </button>
               {healJobs.length ? (
-                <select className="input h-8 text-xs" value={healJobId} onChange={(event) => setHealJobId(event.target.value)}>
+                <select
+                  className="input h-9 px-2 text-[11px]"
+                  style={{ width: '13rem' }}
+                  title={healJobs.find((job) => job.id === healJobId)?.name || 'Heal job'}
+                  value={healJobId}
+                  onChange={(event) => setHealJobId(event.target.value)}
+                >
                   {healJobs.map((job) => (
                     <option key={job.id} value={job.id}>
                       {job.name}
@@ -247,11 +253,11 @@ export default function RecordsWindow({
                   ))}
                 </select>
               ) : (
-                <button type="button" className="text-left text-[11px] text-emerald-700 underline" onClick={() => navigate('/settings/heal-sop')}>
+                <button type="button" className="text-[11px] font-semibold text-emerald-700 underline" onClick={() => navigate('/settings/heal-sop')}>
                   Add a heal job
                 </button>
               )}
-            </div>
+            </>
           ) : null}
         </div>
       }

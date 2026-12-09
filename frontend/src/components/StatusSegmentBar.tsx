@@ -153,7 +153,7 @@ export function StatusSegmentBar({
               key={part.key}
               type="button"
               title={`${part.label}: ${formatCount(part.value)}`}
-              className="flex items-center justify-center text-[11px] font-semibold leading-none"
+              className="flex items-center justify-center text-[13px] font-bold leading-none"
               style={{
                 flex: `${part.value} 1 0%`,
                 minWidth: 6,
