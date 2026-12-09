@@ -844,41 +844,55 @@ export default function CategoryVisibility({
       </div>
 
       <div className="card overflow-hidden">
-        <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-100 px-3 py-2">
           <div className="shrink-0 leading-tight">
             <div className="text-sm font-semibold text-slate-900">Checks</div>
             <div className="text-[11px] text-slate-500">{checks.length} of {scenarios.length}</div>
           </div>
           {checks.some((item) => thresholdLines(item) && graphSlices(item)) ? (
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-emerald-600" /> Within threshold</span>
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-amber-500" /> Near threshold</span>
               <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-rose-600" /> Threshold breached</span>
             </div>
-          ) : (
-            <div className="flex-1" />
-          )}
-          <div className="flex shrink-0 items-center gap-1.5">
-            <select className="input h-7 px-1.5 text-[11px]" style={{ width: '6.25rem' }} value={lobFilter} onChange={(event) => setLobFilter(event.target.value)}>
+          ) : null}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <select
+              className="h-9 rounded-lg border border-slate-300 bg-white pl-3 pr-8 text-sm font-semibold leading-9 text-slate-950"
+              style={{ width: '11rem' }}
+              title={lobFilter === 'all' ? 'All LOBs' : lobFilter}
+              value={lobFilter}
+              onChange={(event) => setLobFilter(event.target.value)}
+            >
               <option value="all">All LOBs</option>
               {lobs.map((lob) => <option key={lob} value={lob}>{lob}</option>)}
             </select>
-            <select className="input h-7 px-1.5 text-[11px]" style={{ width: '7.5rem' }} value={sortKey} onChange={(event) => setSortKey(event.target.value as 'order' | 'severity' | 'name' | 'age' | 'records')}>
+            <select
+              className="h-9 rounded-lg border border-slate-300 bg-white pl-3 pr-8 text-sm font-semibold leading-9 text-slate-950"
+              style={{ width: '11.5rem' }}
+              value={sortKey}
+              onChange={(event) => setSortKey(event.target.value as 'order' | 'severity' | 'name' | 'age' | 'records')}
+            >
               {billFeed ? <option value="order">Saved order</option> : null}
               <option value="severity">Severity</option>
               <option value="name">Name</option>
               <option value="records">Records</option>
               <option value="age">Result age</option>
             </select>
-            <div className="relative" style={{ width: '7.5rem' }}>
-              <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input className="input h-7 pl-6 text-[11px]" value={query} placeholder="Filter" onChange={(event) => setQuery(event.target.value)} />
+            <div className="relative" style={{ width: '13rem' }}>
+              <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+              <input
+                className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm font-semibold leading-9 text-slate-950 placeholder:font-medium placeholder:text-slate-600"
+                value={query}
+                placeholder="Filter checks"
+                onChange={(event) => setQuery(event.target.value)}
+              />
             </div>
-            <button type="button" className="btn-secondary h-7 px-2 text-[11px]" disabled={!checks.length} onClick={copyChecks}>
-              <Copy size={12} /> Copy
+            <button type="button" className="btn-secondary h-9 px-3 text-sm" disabled={!checks.length} onClick={copyChecks}>
+              <Copy size={14} /> Copy
             </button>
-            <button type="button" className="btn-secondary h-7 px-2 text-[11px]" disabled={!checks.length} onClick={exportChecks}>
-              <Download size={12} /> CSV
+            <button type="button" className="btn-secondary h-9 px-3 text-sm" disabled={!checks.length} onClick={exportChecks}>
+              <Download size={14} /> CSV
             </button>
           </div>
         </div>

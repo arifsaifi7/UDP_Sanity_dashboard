@@ -121,7 +121,6 @@ export default function AlertStates() {
   const [loadError, setLoadError] = useState('');
   const [category, setCategory] = useState<string>('');
   const [categoryOrder, setCategoryOrder] = useState<Record<string, number>>({});
-  const [nonce, setNonce] = useState(0);
   const [checkQuery, setCheckQuery] = useState('');
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null);
   const [quickLinks, setQuickLinks] = useState<Array<{ id: string; label: string; url: string; color?: string }>>([]);
@@ -155,25 +154,45 @@ export default function AlertStates() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const lastFocusedRef = useRef<string | null>(null);
+  const loadedRef = useRef(false);
+  const scrollRef = useRef<HTMLElement | null>(null);
+  const loadRef = useRef<(silent?: boolean) => Promise<void>>(async () => {});
 
-  const load = async () => {
-    setLoading(true);
-    setLoadError('');
+  const load = async (silent = false) => {
+    const quiet = silent && loadedRef.current;
+    const scroller = scrollRef.current;
+    const top = scroller?.scrollTop ?? 0;
+    if (!quiet) {
+      setLoading(true);
+      setLoadError('');
+    }
     try {
       const r = await api.get<Scenario[]>('/scenarios', { params: { view: 'card' } });
       setScenarios(r.data.filter((s) => s.enabled));
+      loadedRef.current = true;
+      if (quiet) setLoadError('');
     } catch (e: any) {
-      setLoadError(requestError(e, 'Could not load the dashboard'));
+      if (!quiet) setLoadError(requestError(e, 'Could not load the dashboard'));
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
       setRefreshedAt(new Date());
+      if (quiet && scroller && top > 0) {
+        const restore = () => {
+          if (top > 8 && scroller.scrollTop < 8) scroller.scrollTop = top;
+        };
+        restore();
+        requestAnimationFrame(() => {
+          restore();
+          requestAnimationFrame(restore);
+        });
+      }
     }
   };
+  loadRef.current = load;
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      load();
-      setNonce((value) => value + 1);
+      loadRef.current(true);
     }, 60000);
     return () => window.clearInterval(timer);
   }, []);
@@ -420,8 +439,7 @@ export default function AlertStates() {
           <button
             className="btn-secondary"
             onClick={() => {
-              load();
-              setNonce((n) => n + 1);
+              load(true);
             }}
           >
             <RefreshCcw size={14} /> Refresh
@@ -508,7 +526,7 @@ export default function AlertStates() {
         </div>
       </aside>
 
-      <section className={`flex-1 min-w-0 min-h-0 pr-1 ${lookupOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto pretty-scroll'}`}>
+      <section ref={scrollRef} style={{ overflowAnchor: 'none' }} className={`flex-1 min-w-0 min-h-0 pr-1 ${lookupOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto pretty-scroll'}`}>
         {!active && (
           <div className="card p-4 mb-4 flex shrink-0 items-center gap-3">
             <Database className="text-amber-500" />

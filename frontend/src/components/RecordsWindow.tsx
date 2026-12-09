@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Copy, Download, Loader2, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -60,6 +60,8 @@ export default function RecordsWindow({
   const [healJobs, setHealJobs] = useState<Array<{ id: string; name: string }>>([]);
   const [healJobId, setHealJobId] = useState('');
   const [healing, setHealing] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listTop = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -158,6 +160,12 @@ export default function RecordsWindow({
     list = [...list].sort((a, b) => compareCells(a[sort.key], b[sort.key]) * dir);
     return list;
   }, [rows, columns, query, sort, facet, facetColumn]);
+
+  useEffect(() => {
+    const node = listRef.current;
+    if (!node || listTop.current <= 0) return;
+    node.scrollTop = listTop.current;
+  }, [rows, shown]);
 
   const toggleSort = (column: string) => {
     setSort((current) => {
@@ -279,7 +287,14 @@ export default function RecordsWindow({
             {note ? ` · ${note}` : ''}
             {loading ? ' · refreshing' : ''}
           </div>
-          <div className="min-h-0 flex-1 overflow-auto pretty-scroll rounded-lg border border-slate-100">
+          <div
+            ref={listRef}
+            className="min-h-0 flex-1 overflow-auto pretty-scroll rounded-lg border border-slate-100"
+            style={{ overflowAnchor: 'none' }}
+            onScroll={(event) => {
+              listTop.current = event.currentTarget.scrollTop;
+            }}
+          >
             <table className="w-max min-w-full border-collapse text-[11px] leading-tight">
               <thead className="sticky top-0 z-10">
                 <tr>
