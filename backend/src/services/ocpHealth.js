@@ -5,9 +5,7 @@ const { db } = require('../db/store');
 const TTL_MS = 60000;
 let cache = { at: 0, data: null };
 
-function portalBase() {
-  const fromEnv = String(process.env.OCP_SANITY_URL || '').trim().replace(/\/+$/, '');
-  if (fromEnv) return fromEnv;
+function savedPortalBase() {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'quick_links'").get();
   let links = [];
   try {
@@ -15,7 +13,9 @@ function portalBase() {
   } catch (err) {
     links = [];
   }
-  const link = (Array.isArray(links) ? links : []).find((item) => /ocp|openshift/i.test(String(item.label || '')) && item.url);
+  const list = Array.isArray(links) ? links : [];
+  const link = list.find((item) => /ocp sanity/i.test(String(item.label || '')) && item.url)
+    || list.find((item) => /ocp|openshift/i.test(String(item.label || '')) && item.url);
   if (!link) return '';
   try {
     const url = new URL(link.url);
@@ -23,6 +23,19 @@ function portalBase() {
   } catch (err) {
     return '';
   }
+}
+
+function portalBase() {
+  const fromEnv = String(process.env.OCP_SANITY_URL || '').trim().replace(/\/+$/, '');
+  if (fromEnv) {
+    try {
+      const host = new URL(fromEnv).hostname;
+      if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return fromEnv;
+    } catch (err) {
+      return fromEnv;
+    }
+  }
+  return savedPortalBase();
 }
 
 function readJson(url, token) {
@@ -57,7 +70,13 @@ function readJson(url, token) {
         resolve(body);
       });
     });
-    req.on('error', (err) => reject(err));
+    req.on('error', (err) => {
+      if (err && err.code === 'ECONNREFUSED') {
+        reject(new Error('OpenShift portal refused the connection. Use the OCP Sanity Dashboard link host.'));
+        return;
+      }
+      reject(err);
+    });
     req.on('timeout', () => {
       req.destroy();
       reject(new Error('OpenShift portal timed out'));
@@ -75,7 +94,7 @@ async function clusterSummary() {
   if (!token) {
     return { error: 'UDP_HEALTH_TOKEN is not set on this server', clusters: [], overall: null, namespaces: [] };
   }
-  const data = await readJson(`${base}/api/cluster-health`, token);
+  const data = await readJson(`${base}/api/cluster-health?namespaces=udp`, token);
   const payload = { ...data, error: data.error || '' };
   cache = { at: Date.now(), data: payload };
   return payload;

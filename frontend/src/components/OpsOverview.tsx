@@ -52,6 +52,7 @@ interface OcpCluster {
   running: number | null;
   notReady: number | null;
   failed: number | null;
+  restarts?: number | null;
   healthPct: number | null;
   error?: string | null;
 }
@@ -415,24 +416,11 @@ export default function OpsOverview({
             <div className="flex items-center gap-1.5 text-sm font-bold"><Activity size={16} className={dark ? 'text-orange-300' : 'text-orange-700'} /> OpenShift (OCP) health</div>
             {ocp?.overall?.healthPct != null ? <div className={`text-base font-bold tabular-nums ${pctTone(ocp.overall.healthPct, dark)}`}>{ocp.overall.healthPct}%</div> : null}
           </div>
-          {ocp?.clusters?.length ? (
-            <div className="mt-1.5 space-y-1.5">
-              {ocp.clusters.map((cluster) => (
-                <div key={cluster.id} title={cluster.error || cluster.label || cluster.short}>
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-bold">{cluster.short || cluster.id}</span>
-                    <span className={`text-sm font-bold tabular-nums ${pctTone(cluster.healthPct, dark)}`}>{cluster.healthPct == null ? '—' : `${cluster.healthPct}%`}</span>
-                  </div>
-                  <div className={`text-[11px] ${muted}`}>
-                    {cluster.total == null
-                      ? (cluster.error || 'No live summary')
-                      : `ready ${cluster.running ?? 0} · not ready ${cluster.notReady ?? 0} · failed ${cluster.failed ?? 0}`}
-                  </div>
-                </div>
-              ))}
-              {ocp.namespaces?.length ? <div className={`text-[11px] ${muted}`}>Projects {ocp.namespaces.join(', ')}</div> : null}
-            </div>
-          ) : <div className={`mt-1.5 text-xs ${muted}`}>{ocp?.error || 'OpenShift summary is not loaded yet.'}</div>}
+          <div className={`mt-1.5 text-xs ${muted}`}>
+            {ocp?.clusters?.length
+              ? `Project udp · ${ocp.clusters.map((cluster) => `${cluster.short || cluster.id} ${cluster.healthPct == null ? '—' : `${cluster.healthPct}%`}`).join(' · ')}`
+              : (ocp?.error || 'UDP project summary is not loaded yet.')}
+          </div>
           {ocpLinks.length ? (
             <div className="mt-1.5 flex flex-col gap-1">
               {ocpLinks.slice(0, 2).map((link) => (
@@ -450,7 +438,7 @@ export default function OpsOverview({
         <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
       </div>
 
-      <div className="mt-3 grid items-start gap-2 xl:grid-cols-3">
+      <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
       <div className={`rounded-xl border p-3 ${panel}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -544,6 +532,34 @@ export default function OpsOverview({
       </div>
       <PipHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
       <SanityHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} refreshKey={refreshKey} onOpen={openRecords} />
+      <section className={`rounded-xl border p-3 ${panel}`}>
+        <div className="mb-2 flex items-start justify-between gap-2">
+          <div>
+            <div className="text-sm font-bold">OpenShift (OCP) summary</div>
+            <div className={`text-xs ${muted}`}>Project udp on N1 and N2{ocp?.overall?.healthPct != null ? ` · ${ocp.overall.healthPct}% ready` : ''}</div>
+          </div>
+          {ocpLinks[0] ? (
+            <a href={ocpLinks[0].url} target="_blank" rel="noopener noreferrer" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{ocpLinks[0].label}</a>
+          ) : null}
+        </div>
+        {ocp?.clusters?.length ? (
+          <div className="space-y-2">
+            {ocp.clusters.map((cluster) => (
+              <div key={cluster.id} className={`rounded-lg border px-2.5 py-2 ${dark ? 'border-slate-600 bg-slate-950' : 'border-slate-200 bg-slate-50'}`} title={cluster.error || cluster.label || cluster.short}>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-bold">{cluster.short || cluster.id}</span>
+                  <span className={`text-sm font-bold tabular-nums ${pctTone(cluster.healthPct, dark)}`}>{cluster.healthPct == null ? '—' : `${cluster.healthPct}%`}</span>
+                </div>
+                <div className={`mt-1 text-xs ${muted}`}>
+                  {cluster.total == null
+                    ? (cluster.error || 'No live summary')
+                    : `ready ${cluster.running ?? 0} · not ready ${cluster.notReady ?? 0} · failed ${cluster.failed ?? 0} · restarts ${cluster.restarts ?? 0}`}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : <div className={`text-xs ${muted}`}>{ocp?.error || 'UDP project summary is not loaded yet.'}</div>}
+      </section>
       </div>
 
       <OpsDetailTable scenarios={visible} dark={dark} muted={muted} panel={panel} onOpen={openRecords} />
