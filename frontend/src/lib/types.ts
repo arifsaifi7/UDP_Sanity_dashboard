@@ -131,6 +131,8 @@ export interface Scenario {
   id: string;
   name: string;
   category?: string;
+  /** Section title on Alert States. A new title starts a new heading. */
+  check_heading?: string | null;
   /** Pendency row, such as Unbarring, Barring, Resumption, Disconnection. */
   status_row?: string | null;
   /** LOB column, such as BLACK, Mobility, Telemedia. */

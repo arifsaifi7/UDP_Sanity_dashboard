@@ -34,9 +34,9 @@ export const BAND_BADGE: Record<HealthBand, string> = {
 const RANK: Record<HealthBand, number> = { critical: 0, warning: 1, healthy: 2, ungraded: 3 };
 const SLICE_COLORS = ['#1d4ed8', '#7c3aed', '#0284c7', '#4f46e5', '#0369a1', '#9333ea', '#1e3a8a', '#6366f1', '#0c4a6e', '#475569'];
 
-const CHECK_GROUPS: Array<{ title: string; names: string[]; tone?: 'accent' }> = [
+const CHECK_GROUPS: Array<{ title: string; names: string[] }> = [
   {
-    title: 'Payment received and order not created',
+    title: 'Payment received order not created',
     names: [
       'Barring BLACK',
       'Barring Mobility',
@@ -50,8 +50,7 @@ const CHECK_GROUPS: Array<{ title: string; names: string[]; tone?: 'accent' }> =
     ],
   },
   {
-    title: 'Order Stats: Post Order creation',
-    tone: 'accent',
+    title: 'Provisioning in progress (PIP)',
     names: [
       'Mobility PIP (BARRING)',
       'Mobility PIP (UNBARRING)',
@@ -60,6 +59,10 @@ const CHECK_GROUPS: Array<{ title: string; names: string[]; tone?: 'accent' }> =
       'Telemedia PIP (RESUMPTION)',
       'Telemedia PIP (UNBARRING)',
     ],
+  },
+  {
+    title: 'RETRIABLE ERROR',
+    names: ['M2M RETRIABLE ERROR LOG'],
   },
   {
     title: '',
@@ -78,6 +81,22 @@ const CHECK_ROW = 'md:grid-cols-[minmax(0,0.82fr)_64px_88px_minmax(180px,1.45fr)
 
 function checkKey(name: string) {
   return name.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function headingFor(scenario: Scenario): string | null {
+  const saved = (scenario.check_heading || '').replace(/\s+/g, ' ').trim();
+  if (saved) return saved;
+  const key = checkKey(scenario.name || '');
+  for (const group of CHECK_GROUPS) {
+    if (group.names.some((name) => checkKey(name) === key)) return group.title;
+  }
+  return null;
+}
+
+function numericValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
+  return null;
 }
 
 interface SlicePart {
@@ -218,17 +237,21 @@ function graphSlices(scenario: Scenario): SlicePart[] | null {
   if (!rows.length) return null;
   const keys = Object.keys(rows[0] || {});
   if (!keys.length) return null;
-  const labelKey = namedColumn(keys, scenario.graph_label_field) || keys.find((key) => typeof rows[0][key] === 'string') || keys[0];
+  const labelKey =
+    namedColumn(keys, scenario.graph_label_field) ||
+    keys.find((key) => /error_message|remark|message/i.test(key)) ||
+    keys.find((key) => typeof rows[0][key] === 'string') ||
+    keys[0];
   const valueKey =
     namedColumn(keys, scenario.graph_value_field) ||
-    keys.find((key) => key !== labelKey && typeof rows[0][key] === 'number') ||
+    keys.find((key) => key !== labelKey && numericValue(rows[0][key]) != null) ||
     '';
   if (!valueKey) return null;
   const merged = new Map<string, number>();
   rows.forEach((row) => {
     const label = String(row[labelKey] ?? '').trim();
-    const value = Number(row[valueKey]);
-    if (!label || !Number.isFinite(value) || /^total$/i.test(label)) return;
+    const value = numericValue(row[valueKey]);
+    if (!label || value == null || /^total$/i.test(label)) return;
     merged.set(label, (merged.get(label) || 0) + value);
   });
   const lines = thresholdLines(scenario);
@@ -461,19 +484,32 @@ export default function CategoryVisibility({
       const hay = `${scenario.name || ''} ${scenario.description || ''} ${scenario.status_row || ''} ${scenario.lob || ''}`.toLowerCase();
       return hay.includes(needle);
     });
-    const used = new Set<string>();
-    const grouped = CHECK_GROUPS.map((group) => {
-      const items = group.names
-        .map((name) => visible.find((scenario) => checkKey(scenario.name || '') === checkKey(name)))
-        .filter((scenario): scenario is Scenario => !!scenario);
-      items.forEach((scenario) => used.add(scenario.id));
-      return { title: group.title, tone: group.tone, items: orderItems(items) };
-    }).filter((group) => group.items.length);
-    const rest = visible
-      .filter((scenario) => !used.has(scenario.id))
-      .slice()
-      .sort((a, b) => RANK[gradeScenario(a)] - RANK[gradeScenario(b)] || (a.name || '').localeCompare(b.name || ''));
-    if (rest.length) grouped.push({ title: grouped.length ? 'Other checks' : '', tone: undefined, items: orderItems(rest) });
+    const buckets = new Map<string, Scenario[]>();
+    const loose: Scenario[] = [];
+    visible.forEach((scenario) => {
+      const heading = headingFor(scenario);
+      if (heading == null) {
+        loose.push(scenario);
+        return;
+      }
+      const list = buckets.get(heading) || [];
+      list.push(scenario);
+      buckets.set(heading, list);
+    });
+    const known = CHECK_GROUPS.map((group) => group.title);
+    const extras = Array.from(buckets.keys())
+      .filter((title) => title && !known.includes(title))
+      .sort((a, b) => a.localeCompare(b));
+    const grouped = [...known.filter((title) => buckets.has(title)), ...extras].map((title) => ({
+      title,
+      items: orderItems(buckets.get(title) || []),
+    }));
+    if (loose.length) {
+      grouped.push({
+        title: grouped.length ? 'Other checks' : '',
+        items: orderItems(loose.sort((a, b) => RANK[gradeScenario(a)] - RANK[gradeScenario(b)] || (a.name || '').localeCompare(b.name || ''))),
+      });
+    }
     return grouped;
   }, [painted, query, bandFilter, lobFilter, sortKey]);
   const checks = sections.flatMap((section) => section.items);
@@ -481,14 +517,29 @@ export default function CategoryVisibility({
   const graded = counts.healthy + counts.warning + counts.critical;
   const healthPct = graded ? Math.round((counts.healthy / graded) * 100) : null;
   const lobs = Array.from(new Set(painted.map((scenario) => (scenario.lob || '').trim() || 'Unassigned'))).sort();
-  const remarks = useMemo(() => {
-    const merged = new Map<string, number>();
+  const categoryMix = useMemo(() => {
+    const merged = new Map<string, { heading: string; label: string; value: number; color: string }>();
     painted.forEach((scenario) => {
-      graphSlices(scenario)?.forEach((part) => merged.set(part.label, (merged.get(part.label) || 0) + part.value));
+      const heading = headingFor(scenario) || 'Other checks';
+      graphSlices(scenario)?.forEach((part) => {
+        const key = `${heading}\n${part.label}`;
+        const current = merged.get(key);
+        if (!current) merged.set(key, { heading, label: part.label, value: part.value, color: part.color });
+        else current.value += part.value;
+      });
     });
-    return Array.from(merged.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const groups = new Map<string, Array<{ label: string; value: number; color: string }>>();
+    Array.from(merged.values())
+      .sort((a, b) => b.value - a.value)
+      .forEach((row) => {
+        const list = groups.get(row.heading) || [];
+        if (list.length >= 4) return;
+        list.push(row);
+        groups.set(row.heading, list);
+      });
+    return Array.from(groups.entries()).map(([heading, rows]) => ({ heading, rows }));
   }, [painted]);
-  const remarkMax = remarks.reduce((max, [, value]) => Math.max(max, value), 0) || 1;
+  const remarkMax = categoryMix.reduce((max, group) => Math.max(max, ...group.rows.map((row) => row.value)), 0) || 1;
   const ageCounts: Record<AgeBucket, number> = { fresh: 0, recent: 0, ageing: 0, stale: 0, unknown: 0 };
   painted.forEach((scenario) => {
     ageCounts[ageBucket(resultAgeMs(scenario))] += 1;
@@ -724,18 +775,25 @@ export default function CategoryVisibility({
           </div>
         </div>
         <div className="card px-4 py-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Failure mix</div>
-          <div className="mt-2 space-y-2">
-            {remarks.length === 0 ? (
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Category mix</div>
+          <div className="mt-2 space-y-3">
+            {categoryMix.length === 0 ? (
               <div className="text-sm text-slate-500">No remark split is saved on these checks.</div>
-            ) : remarks.map(([label, value]) => (
-              <div key={label}>
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                  <span className="truncate">{label}</span>
-                  <span className="font-semibold text-slate-900">{formatCount(value)}</span>
-                </div>
-                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100">
-                  <div className="h-full rounded-full bg-indigo-600" style={{ width: `${(value / remarkMax) * 100}%` }} />
+            ) : categoryMix.map((group) => (
+              <div key={group.heading}>
+                <div className="truncate text-[11px] font-semibold text-brand-primary">{group.heading}</div>
+                <div className="mt-1 space-y-1.5">
+                  {group.rows.map((row) => (
+                    <div key={`${group.heading}-${row.label}`}>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                        <span className="truncate" title={row.label}>{row.label}</span>
+                        <span className="font-semibold text-slate-900">{formatCount(row.value)}</span>
+                      </div>
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                        <div className="h-full rounded-full" style={{ width: `${(row.value / remarkMax) * 100}%`, background: row.color }} />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}

@@ -484,6 +484,22 @@ CREATE TABLE IF NOT EXISTS sanity_queries (
     created_at TEXT,
     updated_at TEXT
   )`);
+  try { db.exec("ALTER TABLE scenarios ADD COLUMN check_heading TEXT"); } catch (_) {}
+  try {
+    const assignHeading = db.prepare(
+      `UPDATE scenarios SET check_heading = ?
+       WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))
+         AND (check_heading IS NULL OR TRIM(check_heading) = '')`
+    );
+    const knownHeadings = [
+      ['Payment received order not created', ['Barring BLACK', 'Barring Mobility', 'Barring Telemedia', 'Resumption BLACK', 'Resumption Mobility', 'Resumption Telemedia', 'Unbarring BLACK', 'Unbarring Mobility', 'Unbarring Telemedia']],
+      ['Provisioning in progress (PIP)', ['Mobility PIP (BARRING)', 'Mobility PIP (UNBARRING)', 'Mobility PIP (RESUMPTION)', 'Telemedia PIP (BARRING)', 'Telemedia PIP (RESUMPTION)', 'Telemedia PIP (UNBARRING)']],
+      ['RETRIABLE ERROR', ['M2M RETRIABLE ERROR LOG']],
+    ];
+    knownHeadings.forEach(([heading, names]) => {
+      names.forEach((name) => assignHeading.run(heading, name));
+    });
+  } catch (_) {}
   try { db.exec("ALTER TABLE scenarios ADD COLUMN graph_query TEXT"); } catch (_) {}
   try { db.exec("ALTER TABLE scenarios ADD COLUMN graph_type TEXT"); } catch (_) {}
   try { db.exec("ALTER TABLE scenarios ADD COLUMN graph_label_field TEXT"); } catch (_) {}

@@ -42,6 +42,7 @@ import { cardsAcross, looseKpi, seatOf, widthForAcross } from '../../lib/kpiBoar
 const empty: Partial<Scenario> = {
   name: '',
   category: 'Trend',
+  check_heading: '',
   status_row: '',
   lob: '',
   description: '',
@@ -699,6 +700,27 @@ export default function ScenariosSettings() {
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
                 placeholder="Trend / Pendency / KPI"
               />
+            </div>
+            <div className="col-span-12">
+              <label className="label">Heading</label>
+              <input
+                className="input"
+                list="check-heading-options"
+                value={form.check_heading || ''}
+                onChange={(e) => setForm({ ...form, check_heading: e.target.value })}
+                placeholder="Payment received order not created"
+              />
+              <div className="mt-1 text-[11px] text-slate-500">
+                Checks with the same heading sit together. Type a new heading to start a section.
+              </div>
+              <datalist id="check-heading-options">
+                <option value="Payment received order not created" />
+                <option value="Provisioning in progress (PIP)" />
+                <option value="RETRIABLE ERROR" />
+                {Array.from(new Set(items.map((item) => (item.check_heading || '').trim()).filter(Boolean))).map((heading) => (
+                  <option key={heading} value={heading} />
+                ))}
+              </datalist>
             </div>
 
             <div className="col-span-6">

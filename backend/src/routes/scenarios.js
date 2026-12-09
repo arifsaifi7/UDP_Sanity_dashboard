@@ -429,6 +429,7 @@ router.get('/:id', (req, res) => {
 const FIELDS = [
   'name',
   'category',
+  'check_heading',
   'status_row',
   'lob',
   'description',
