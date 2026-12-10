@@ -75,6 +75,23 @@ export function formatCount(value: number) {
   return value.toLocaleString('en-IN');
 }
 
+/** Same capsule as a NOC check, built from counts that are already split out. */
+export function segmentsFromCounts(counts: Record<StatusKey, number>): StatusSegments {
+  const parts = STATUS_DEFS.map((def) => {
+    const amount = Number(counts[def.key]);
+    return {
+      key: def.key,
+      label: def.label,
+      value: Number.isFinite(amount) && amount > 0 ? amount : 0,
+      color: def.color,
+      textColor: def.textColor,
+    };
+  });
+  const total = parts.reduce((sum, part) => sum + part.value, 0);
+  const initiated = parts.find((part) => part.key === 'initiated')?.value || 0;
+  return { parts, total, initiated };
+}
+
 /**
  * Ids of checks whose INITIATED count went up on the latest refresh.
  * The set is rebuilt on every refresh, so a count blinks for one refresh cycle

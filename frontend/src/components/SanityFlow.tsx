@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import api from '../lib/api';
+import api, { requestError } from '../lib/api';
+import { StatusLegend, StatusSegmentBar, formatCount, segmentsFromCounts } from './StatusSegmentBar';
 
 interface FlowRow {
   lob: string;
@@ -34,37 +35,35 @@ function minutesOf(amount: number, unit: 'minute' | 'hour') {
   return unit === 'hour' ? value * 60 : value;
 }
 
-function formatCount(value: number) {
-  return value.toLocaleString('en-IN');
-}
-
 function actionRank(name: string) {
   const index = ACTION_ORDER.findIndex((item) => item.toLowerCase() === name.toLowerCase());
   return index === -1 ? ACTION_ORDER.length : index;
 }
 
-function StatusBar({ row }: { row: FlowRow }) {
-  const parts = [
-    { key: 'completed', value: row.completed, color: '#10B981' },
-    { key: 'soft', value: row.softSuccess, color: '#047857' },
-    { key: 'failed', value: row.failed, color: '#EF4444' },
-    { key: 'initiated', value: row.initiated, color: '#FACC15', text: '#000000' },
-  ];
-  const total = parts.reduce((sum, part) => sum + part.value, 0);
-  if (!total) return <div className="h-5 rounded-full bg-slate-100" />;
-  return (
-    <div className="flex h-5 overflow-hidden rounded-full bg-slate-100" title={`Completed ${formatCount(row.completed)} · Soft success ${formatCount(row.softSuccess)} · Failed ${formatCount(row.failed)} · Initiated ${formatCount(row.initiated)}`}>
-      {parts.filter((part) => part.value > 0).map((part) => (
-        <div
-          key={part.key}
-          className="flex min-w-[6px] items-center justify-center text-[11px] font-bold text-white"
-          style={{ width: `${(part.value / total) * 100}%`, background: part.color, color: part.text || '#fff' }}
-        >
-          {(part.value / total) >= 0.12 ? formatCount(part.value) : ''}
-        </div>
-      ))}
-    </div>
-  );
+const FLOW_ROW = 'md:grid-cols-[minmax(0,1.15fr)_88px_minmax(180px,1fr)_72px]';
+
+const BAND_BADGE = {
+  healthy: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  warning: 'border-amber-200 bg-amber-50 text-amber-800',
+  critical: 'border-rose-200 bg-rose-50 text-rose-700',
+};
+
+function bandOf(row: FlowRow) {
+  if (row.failed > 0) return 'critical' as const;
+  if (row.initiated > 0) return 'warning' as const;
+  return 'healthy' as const;
+}
+
+function checkName(row: FlowRow) {
+  const action = (row.action || 'Order').toUpperCase();
+  const name = (row.lobName || row.lob || 'LOB').toUpperCase();
+  return `${action} - ${name}`;
+}
+
+function titleAction(name: string) {
+  const text = name.trim();
+  if (!text) return 'Other';
+  return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
 }
 
 export default function SanityFlow() {
@@ -95,14 +94,13 @@ export default function SanityFlow() {
     let stop = false;
     const load = () => {
       setLoading(true);
-      api.get<FlowResponse>('/sanity/lob-flow', { params: span }).then((response) => {
+      api.get<FlowResponse>('/sanity/lob-flow', { params: span, timeout: 100000 }).then((response) => {
         if (stop) return;
         setRows(response.data?.rows || []);
         setError(response.data?.error || '');
       }).catch((err: any) => {
         if (stop) return;
-        setRows([]);
-        setError(err?.response?.data?.error || 'Could not read the sanity window');
+        setError(requestError(err, 'Could not read the sanity window'));
       }).finally(() => {
         if (!stop) setLoading(false);
       });
@@ -132,13 +130,6 @@ export default function SanityFlow() {
         items: items.slice().sort((a, b) => a.lob.localeCompare(b.lob) || a.lobName.localeCompare(b.lobName)),
       }));
   }, [visible]);
-
-  const totals = visible.reduce((sum, row) => ({
-    completed: sum.completed + row.completed,
-    softSuccess: sum.softSuccess + row.softSuccess,
-    failed: sum.failed + row.failed,
-    initiated: sum.initiated + row.initiated,
-  }), { completed: 0, softSuccess: 0, failed: 0, initiated: 0 });
 
   const spanLabel = span.toMinutes
     ? `${span.fromMinutes} min ago to ${span.toMinutes} min ago`
@@ -201,62 +192,37 @@ export default function SanityFlow() {
       </div>
       {!spanOk ? <div className="px-4 pb-2 text-xs text-rose-700">Use a window from 1 minute up to 7 days, and keep the start earlier than the end.</div> : null}
       {error ? <div className="px-4 pb-2 text-sm text-rose-700">{error}</div> : null}
-
-      <div className="grid grid-cols-2 gap-2 px-4 pb-3 md:grid-cols-4">
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2"><div className="text-[11px] font-bold text-emerald-800">Completed</div><div className="text-lg font-bold">{formatCount(totals.completed)}</div></div>
-        <div className="rounded-lg border border-emerald-200 px-3 py-2"><div className="text-[11px] font-bold text-emerald-900">Soft success</div><div className="text-lg font-bold">{formatCount(totals.softSuccess)}</div></div>
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2"><div className="text-[11px] font-bold text-rose-800">Failed</div><div className="text-lg font-bold">{formatCount(totals.failed)}</div></div>
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2"><div className="text-[11px] font-bold text-amber-900">Initiated</div><div className="text-lg font-bold">{formatCount(totals.initiated)}</div></div>
-      </div>
-
-      {groups.length === 0 && !error ? <div className="px-4 pb-4 text-xs text-slate-500">{loading ? 'Reading the window…' : 'No rows in this START_DATE window.'}</div> : null}
-      <div className="space-y-4 px-4 pb-4">
-        {groups.map((group) => {
-          const lobNames = Array.from(new Set(group.items.map((row) => row.lob || 'Unassigned')));
-          return (
+      {groups.length === 0 ? <div className="px-4 pb-4 text-xs text-slate-500">{loading ? 'Reading the window…' : 'No rows in this START_DATE window.'}</div> : (
+        <div className="border-t border-slate-100">
+          <StatusLegend />
+          <div className={`hidden ${FLOW_ROW} gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid`}>
+            <div>Check</div>
+            <div>Severity</div>
+            <div>Health distribution</div>
+            <div className="text-right">Total</div>
+          </div>
+          {groups.map((group) => (
             <section key={group.action}>
-              <div className="mb-2 inline-flex rounded-md bg-gradient-to-r from-brand-purple-700 to-brand-primary px-2.5 py-0.5 text-sm font-bold text-white">{group.action}</div>
-              {lobNames.map((name) => (
-                <div key={`${group.action}-${name}`} className="mb-3">
-                  <div className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">{name}</div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="text-[10px] uppercase tracking-wide text-slate-400">
-                          <th className="px-2 py-1 font-bold">LOB name</th>
-                          <th className="px-2 py-1 font-bold">Completion</th>
-                          <th className="px-2 py-1 text-right font-bold">Completed</th>
-                          <th className="px-2 py-1 text-right font-bold">Soft success</th>
-                          <th className="px-2 py-1 text-right font-bold">Failed</th>
-                          <th className="px-2 py-1 text-right font-bold">Initiated</th>
-                          <th className="px-2 py-1 text-right font-bold">Profile active</th>
-                          <th className="px-2 py-1 text-right font-bold">Profile close</th>
-                          <th className="px-2 py-1 text-right font-bold">PTP bulk</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {group.items.filter((row) => (row.lob || 'Unassigned') === name).map((row) => (
-                          <tr key={`${row.lob}-${row.lobName}`} className="border-t border-slate-100">
-                            <td className="px-2 py-2 font-bold text-slate-900">{row.lobName || row.lob}</td>
-                            <td className="min-w-[10rem] px-2 py-2"><StatusBar row={row} /></td>
-                            <td className="px-2 py-2 text-right font-semibold text-emerald-800">{formatCount(row.completed)}</td>
-                            <td className="px-2 py-2 text-right font-semibold text-emerald-900">{formatCount(row.softSuccess)}</td>
-                            <td className={`px-2 py-2 text-right font-semibold ${row.failed ? 'text-rose-700' : 'text-slate-700'}`}>{formatCount(row.failed)}</td>
-                            <td className={`px-2 py-2 text-right font-semibold ${row.initiated ? 'text-amber-800' : 'text-slate-700'}`}>{formatCount(row.initiated)}</td>
-                            <td className="px-2 py-2 text-right">{formatCount(row.profileActive)}</td>
-                            <td className="px-2 py-2 text-right">{formatCount(row.profileClose)}</td>
-                            <td className="px-2 py-2 text-right">{formatCount(row.ptpBulk)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+              <div className="border-b border-slate-100 px-4 py-1">
+                <span className="inline-flex max-w-full rounded-md bg-gradient-to-r from-brand-purple-700 to-brand-primary px-2.5 py-0.5 text-sm font-bold tracking-wide text-white">{titleAction(group.action)}</span>
+              </div>
+              {group.items.map((row) => {
+                const segments = segmentsFromCounts(row);
+                const band = bandOf(row);
+                const label = band === 'critical' ? 'Critical' : band === 'warning' ? 'Warning' : 'Healthy';
+                return (
+                  <div key={`${row.action}-${row.lob}-${row.lobName}`} className={`grid w-full grid-cols-1 items-center gap-1 border-b border-slate-100 px-3 py-1 last:border-b-0 hover:bg-slate-50 ${FLOW_ROW} md:gap-2`}>
+                    <div className="min-w-0 truncate text-[15px] font-bold text-slate-900">{checkName(row)}</div>
+                    <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-bold ${BAND_BADGE[band]}`}>{label}</span>
+                    <StatusSegmentBar data={segments} blink={false} onOpen={() => undefined} />
+                    <div className="text-[13px] font-bold text-slate-800 md:text-right">{formatCount(segments.total)}</div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </section>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
