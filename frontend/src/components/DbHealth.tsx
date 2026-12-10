@@ -463,6 +463,7 @@ export default function DbHealth({ refreshKey }: { refreshKey: number }) {
   const [checkId, setCheckId] = useState('schema');
   const [alias, setAlias] = useState('');
   const [query, setQuery] = useState('');
+  const [band, setBand] = useState<'all' | Severity>('all');
   const loadId = useRef(0);
 
   useEffect(() => {
@@ -506,7 +507,8 @@ export default function DbHealth({ refreshKey }: { refreshKey: number }) {
 
   const databases = fleet?.databases || [];
   const checks = useMemo(() => buildChecks(databases, details, ready), [databases, details, ready]);
-  const visible = checks.filter((check) => `${check.title} ${check.description}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const matched = checks.filter((check) => `${check.title} ${check.description}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const visible = band === 'all' ? matched : matched.filter((check) => check.severity === band);
   const current = checks.find((check) => check.id === checkId) || checks[0];
   const selected = databases.find((db) => db.alias === alias);
   const detail = alias ? details[alias] : undefined;
@@ -553,32 +555,122 @@ export default function DbHealth({ refreshKey }: { refreshKey: number }) {
     Warning: checks.filter((check) => check.severity === 'Warning').length,
     Critical: checks.filter((check) => check.severity === 'Critical').length,
     Unknown: checks.filter((check) => check.severity === 'Unknown').length,
+    'Not graded': checks.filter((check) => check.severity === 'Not graded').length,
   };
+  const graded = tally.Healthy + tally.Warning + tally.Critical;
+  const healthPct = graded ? Math.round((tally.Healthy / graded) * 100) : null;
+  const highest: Severity = tally.Critical ? 'Critical' : tally.Warning ? 'Warning' : tally.Healthy ? 'Healthy' : 'Unknown';
+  const attention = checks.filter((check) => check.severity === 'Critical' || check.severity === 'Warning');
   const listColumns = ['Check', 'Severity', 'Records'];
   const listRows = visible.map((check) => [check.title, check.severity, recordsText(check) || distributionText(check)]);
+  const bandColor: Record<Severity, string> = {
+    Healthy: '#059669',
+    Warning: '#d97706',
+    Critical: '#e11d48',
+    Unknown: '#94a3b8',
+    'Not graded': '#64748b',
+  };
 
   return (
-    <div className="card overflow-hidden">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
-        <div>
-          <div className="text-base font-bold text-slate-900">DB Health <span className="text-sm font-semibold text-slate-400">{visible.length} checks</span></div>
-          <div className="mt-1 text-xs text-slate-500">
-            {counts ? `${counts.total} databases · ${counts.go} GO · ${counts.warn} WARN · ${counts.nogo} NO-GO · ${counts.down} unreachable` : 'Waiting for the fleet sweep.'}
-            {fleet?.generated_at ? ` · last sweep ${new Date(fleet.generated_at).toLocaleTimeString()}` : ''}
+    <div className="space-y-3 pb-4">
+      <div className="card px-4 py-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Executive summary</div>
+            <div className="text-sm font-semibold text-slate-900">DB Health</div>
+            <div className="text-xs text-slate-500">
+              {healthPct == null ? 'No graded check yet' : `${healthPct}% of graded checks are healthy`}
+              {' · '}
+              Highest <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${SEVERITY_CLASS[highest]}`}>{highest}</span>
+            </div>
+          </div>
+          <div className="flex h-2.5 min-w-[180px] flex-1 overflow-hidden rounded-full bg-slate-100">
+            {(['Healthy', 'Warning', 'Critical', 'Unknown', 'Not graded'] as Severity[]).map((name) => (
+              tally[name] ? <div key={name} style={{ width: `${(tally[name] / Math.max(checks.length, 1)) * 100}%`, background: bandColor[name] }} title={`${name} ${tally[name]}`} /> : null
+            ))}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
-          <span className="text-emerald-700">Healthy {tally.Healthy}</span>
-          <span className="text-amber-700">Warning {tally.Warning}</span>
-          <span className="text-rose-700">Critical {tally.Critical}</span>
-          <span className="text-slate-500">Unknown {tally.Unknown}</span>
-          <a href={monitorHref()} target="_blank" rel="noopener noreferrer" className="text-sky-800">Open the monitor</a>
+        <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          {[
+            { label: 'Checks', value: String(checks.length), hint: `${graded} graded` },
+            { label: 'Healthy', value: String(tally.Healthy), hint: 'Within threshold' },
+            { label: 'Warning', value: String(tally.Warning), hint: 'Near the critical line' },
+            { label: 'Critical', value: String(tally.Critical), hint: 'Needs review' },
+            { label: 'Databases', value: String(counts?.total ?? databases.length), hint: counts ? `${counts.go} GO · ${counts.warn} WARN` : 'Waiting for the sweep' },
+            { label: 'Unknown', value: String(tally.Unknown + tally['Not graded']), hint: 'Waiting for a result' },
+          ].map((item) => (
+            <div key={item.label} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{item.label}</div>
+              <div className="text-xl font-bold leading-tight text-slate-900">{item.value}</div>
+              <div className="truncate text-[11px] text-slate-500">{item.hint}</div>
+            </div>
+          ))}
         </div>
       </div>
-      {fleet?.error ? <div className="px-4 py-2 text-sm text-rose-700">{fleet.error}</div> : null}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter checks..." className="w-56 rounded-lg border border-slate-200 px-3 py-1.5 text-xs" />
-        <ExportButtons filename="db-health-checks.csv" columns={listColumns} rows={listRows} />
+
+      <div className="card px-4 py-3">
+        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Health classification</div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" className={`rounded-full border px-3 py-1 text-xs font-semibold ${band === 'all' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-600'}`} onClick={() => setBand('all')}>All {checks.length}</button>
+          {(['Critical', 'Warning', 'Healthy', 'Unknown'] as Severity[]).map((name) => (
+            <button key={name} type="button" className={`rounded-full border px-3 py-1 text-xs font-semibold ${band === name ? 'border-slate-900 bg-slate-900 text-white' : SEVERITY_CLASS[name]}`} onClick={() => setBand(name)}>{name} {tally[name]}</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid gap-3 xl:grid-cols-3">
+        <div className="card px-4 py-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Attention</div>
+          <div className="mt-1 text-xs text-slate-500">Warning and critical checks from the latest database sweep.</div>
+          <div className="mt-2 space-y-2">
+            {attention.length === 0 ? <div className="text-sm text-slate-500">No warning or critical check.</div> : attention.map((check) => (
+              <button key={check.id} type="button" className="w-full rounded-lg border border-slate-100 px-2.5 py-2 text-left" onClick={() => { setCheckId(check.id); setView('check'); }}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 truncate text-sm font-medium text-slate-900">{check.title}</div>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${SEVERITY_CLASS[check.severity]}`}>{check.severity === 'Critical' ? 'Review' : 'Watch'}</span>
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">{recordsText(check) || check.description}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="card px-4 py-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Check mix</div>
+          <div className="mt-2 space-y-2">
+            {(['Healthy', 'Warning', 'Critical', 'Unknown'] as Severity[]).map((name) => (
+              <div key={name}>
+                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                  <span>{name}</span>
+                  <span className="font-semibold text-slate-900">{tally[name]}</span>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full rounded-full" style={{ width: `${(tally[name] / Math.max(checks.length, 1)) * 100}%`, background: bandColor[name] }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="card px-4 py-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Fleet sweep</div>
+          <div className="mt-1 text-xs text-slate-500">{fleet?.generated_at ? `Last sweep ${new Date(fleet.generated_at).toLocaleTimeString()}` : 'Waiting for the fleet sweep.'}</div>
+          <div className="mt-2 space-y-1.5 text-xs text-slate-600">
+            <div className="flex items-center justify-between"><span>GO</span><span className="font-semibold text-slate-900">{counts?.go ?? '—'}</span></div>
+            <div className="flex items-center justify-between"><span>WARN</span><span className="font-semibold text-slate-900">{counts?.warn ?? '—'}</span></div>
+            <div className="flex items-center justify-between"><span>NO-GO</span><span className="font-semibold text-slate-900">{counts?.nogo ?? '—'}</span></div>
+            <div className="flex items-center justify-between"><span>Unreachable</span><span className="font-semibold text-slate-900">{counts?.down ?? '—'}</span></div>
+          </div>
+          <a href={monitorHref()} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-[11px] font-bold text-sky-800">Open the monitor</a>
+        </div>
+      </div>
+
+      {fleet?.error ? <div className="card px-4 py-2 text-sm text-rose-700">{fleet.error}</div> : null}
+      <div className="card overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+        <div className="text-sm font-bold text-slate-900">Checks <span className="text-xs font-semibold text-slate-400">{visible.length}</span></div>
+        <div className="flex items-center gap-2">
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter checks..." className="w-56 rounded-lg border border-slate-200 px-3 py-1.5 text-xs" />
+          <ExportButtons filename="db-health-checks.csv" columns={listColumns} rows={listRows} />
+        </div>
       </div>
       <div className="hidden grid-cols-[minmax(0,1.4fr)_7rem_minmax(8rem,1fr)_9rem_1rem] gap-3 px-4 pb-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 md:grid">
         <div>Check</div>
@@ -616,6 +708,7 @@ export default function DbHealth({ refreshKey }: { refreshKey: number }) {
         {!visible.length ? <div className="px-4 py-6 text-xs text-slate-500">No checks match this filter.</div> : null}
       </div>
       <div className="px-4 py-2 text-[11px] text-slate-400">Each bar is that status’s share of the check. Source: Oracle DB Monitor.</div>
+      </div>
     </div>
   );
 }

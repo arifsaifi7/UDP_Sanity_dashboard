@@ -21,39 +21,21 @@ function startDateWindow(column, fromMins, toMins) {
   return `${column} >= SYSDATE - INTERVAL '${from}' MINUTE AND ${column} <= ${end}`;
 }
 
-const STATUS_COUNTS = `
-    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'COMPLETED' THEN 1 END) AS COMPLETED,
-    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'SOFT SUCCESS' THEN 1 END) AS SOFT_SUCCESS,
-    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'FAILED' THEN 1 END) AS FAILED,
-    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'INITIATED' THEN 1 END) AS INITIATED`;
+const FLOW_PAIRS = [
+  { lob: 'BLACK', lobId: 1, action: 'UNBARRING' },
+  { lob: 'BLACK', lobId: 1, action: 'RESUMPTION' },
+  { lob: 'TELEMEDIA', lobId: 3, action: 'UNBARRING' },
+  { lob: 'TELEMEDIA', lobId: 3, action: 'RESUMPTION' },
+  { lob: 'MOBILITY', lobId: 4, action: 'UNBARRING' },
+  { lob: 'MOBILITY', lobId: 4, action: 'RESUMPTION' },
+];
 
-function viewFlowSql(fromMins, toMins) {
-  const windowSql = startDateWindow('START_DATE', fromMins, toMins);
-  if (!windowSql) return null;
+function pairSql(pair, windowSql) {
   return `
 SELECT
-    LOB,
-    ACTION_NAME,
-    LOB_NAME,
-    ${STATUS_COUNTS},
-    SUM(NVL(PROFILE_ACTIVE, 0)) AS PROFILE_ACTIVE,
-    SUM(NVL(PROFILE_CLOSE, 0)) AS PROFILE_CLOSE,
-    SUM(NVL(PTP_BULK, 0)) AS PTP_BULK
-FROM ALL_LOB_UNBARRING_RESUMPTION
-WHERE ${windowSql}
-GROUP BY LOB, ACTION_NAME, LOB_NAME
-ORDER BY LOB, ACTION_NAME, LOB_NAME`;
-}
-
-function orderFlowSql(fromMins, toMins) {
-  const windowSql = startDateWindow('a.START_DATE', fromMins, toMins);
-  if (!windowSql) return null;
-  const lobName = `CASE b.LOB_ID WHEN 1 THEN 'BLACK' WHEN 3 THEN 'TELEMEDIA' WHEN 4 THEN 'MOBILITY' ELSE 'LOB ' || TO_CHAR(b.LOB_ID) END`;
-  return `
-SELECT
-    ${lobName} AS LOB,
-    a.ACTION_NAME AS ACTION_NAME,
-    ${lobName} AS LOB_NAME,
+    '${pair.lob}' AS LOB,
+    '${pair.action}' AS ACTION_NAME,
+    '${pair.lob}' AS LOB_NAME,
     COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'COMPLETED' THEN 1 END) AS COMPLETED,
     COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'SOFT SUCCESS' THEN 1 END) AS SOFT_SUCCESS,
     COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'FAILED' THEN 1 END) AS FAILED,
@@ -65,8 +47,8 @@ FROM UDP_USER.order_details@udprpt a
 JOIN UDP_USER.DUNNING_profile_details@udprpt b
     ON a.DUNNING_PROFILE_ID = b.DUNNING_PROFILE_ID
 WHERE ${windowSql}
-GROUP BY b.LOB_ID, a.ACTION_NAME
-ORDER BY 1, 2`;
+  AND a.ACTION_NAME = '${pair.action}'
+  AND b.LOB_ID = ${pair.lobId}`;
 }
 
 function fieldOf(row, name) {
@@ -104,26 +86,24 @@ function oracleText(err) {
 router.get('/lob-flow', async (req, res) => {
   const fromMins = Math.trunc(Number(req.query.fromMinutes));
   const toMins = Math.trunc(Number(req.query.toMinutes || 0));
-  const viewSql = viewFlowSql(fromMins, toMins);
-  const ordersSql = orderFlowSql(fromMins, toMins);
-  if (!viewSql || !ordersSql) {
+  const windowSql = startDateWindow('a.START_DATE', fromMins, toMins);
+  if (!windowSql) {
     return res.status(400).json({ error: 'Choose a window from 1 minute up to 7 days, with the start before the end.', rows: [] });
   }
   const conn = db.prepare('SELECT * FROM db_connections WHERE is_active = 1 LIMIT 1').get();
   if (!conn) return res.status(400).json({ error: 'No active DB connection configured', rows: [] });
-  let rows;
-  try {
-    rows = await runQuery(conn, viewSql, {}, { maxRows: 500, callTimeout: 12000 });
-  } catch (viewErr) {
-    console.warn('[sanity] ALL_LOB_UNBARRING_RESUMPTION:', oracleText(viewErr));
-    try {
-      rows = await runQuery(conn, ordersSql, {}, { maxRows: 500, callTimeout: 45000 });
-    } catch (orderErr) {
-      console.warn('[sanity] order_details window:', oracleText(orderErr));
-      return res.status(502).json({ error: `${oracleText(viewErr)}. ${oracleText(orderErr)}`, rows: [] });
-    }
+  const settled = await Promise.allSettled(FLOW_PAIRS.map((pair) => (
+    runQuery(conn, pairSql(pair, windowSql), {}, { maxRows: 5, callTimeout: 15000 })
+      .then((rows) => lobFlowRow(Object.assign({ LOB: pair.lob, ACTION_NAME: pair.action, LOB_NAME: pair.lob }, (rows && rows[0]) || {})))
+  )));
+  const rows = settled.filter((item) => item.status === 'fulfilled').map((item) => item.value);
+  if (!rows.length) {
+    const failed = settled.find((item) => item.status === 'rejected');
+    const reason = failed && failed.status === 'rejected' ? failed.reason : null;
+    console.warn('[sanity] order window:', oracleText(reason));
+    return res.status(502).json({ error: oracleText(reason), rows: [] });
   }
-  res.json({ fromMinutes: fromMins, toMinutes: toMins, rows: (rows || []).map(lobFlowRow) });
+  res.json({ fromMinutes: fromMins, toMinutes: toMins, rows });
 });
 
 const MAX_ROWS = 30;

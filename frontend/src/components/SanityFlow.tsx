@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import api, { requestError } from '../lib/api';
 import { StatusLegend, StatusSegmentBar, formatCount, segmentsFromCounts } from './StatusSegmentBar';
 
@@ -79,6 +79,7 @@ export default function SanityFlow() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [nonce, setNonce] = useState(0);
+  const flight = useRef(false);
 
   const span = useMemo(() => {
     if (mode === 'between') {
@@ -93,8 +94,10 @@ export default function SanityFlow() {
     if (!spanOk) return undefined;
     let stop = false;
     const load = () => {
+      if (flight.current) return;
+      flight.current = true;
       setLoading(true);
-      api.get<FlowResponse>('/sanity/lob-flow', { params: span, timeout: 100000 }).then((response) => {
+      api.get<FlowResponse>('/sanity/lob-flow', { params: span, timeout: 25000 }).then((response) => {
         if (stop) return;
         setRows(response.data?.rows || []);
         setError(response.data?.error || '');
@@ -102,6 +105,7 @@ export default function SanityFlow() {
         if (stop) return;
         setError(requestError(err, 'Could not read the sanity window'));
       }).finally(() => {
+        flight.current = false;
         if (!stop) setLoading(false);
       });
     };
@@ -140,7 +144,7 @@ export default function SanityFlow() {
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
         <div>
           <div className="text-base font-bold text-slate-900">Sanity flow</div>
-          <div className="text-xs text-slate-500">Orders by LOB and action on START_DATE · {spanLabel}{loading ? ' · reading' : ''}</div>
+          <div className="text-xs text-slate-500">Orders by LOB and action on START_DATE · {spanLabel}{loading && !rows.length ? ' · reading' : ''}</div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {PRESETS.map((preset) => (
@@ -192,7 +196,7 @@ export default function SanityFlow() {
       </div>
       {!spanOk ? <div className="px-4 pb-2 text-xs text-rose-700">Use a window from 1 minute up to 7 days, and keep the start earlier than the end.</div> : null}
       {error ? <div className="px-4 pb-2 text-sm text-rose-700">{error}</div> : null}
-      {groups.length === 0 ? <div className="px-4 pb-4 text-xs text-slate-500">{loading ? 'Reading the window…' : 'No rows in this START_DATE window.'}</div> : (
+      {groups.length === 0 ? <div className="px-4 pb-4 text-xs text-slate-500">{loading && !error ? 'Reading the window…' : error ? '' : 'No rows in this START_DATE window.'}</div> : (
         <div className="border-t border-slate-100">
           <StatusLegend />
           <div className={`hidden ${FLOW_ROW} gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid`}>
