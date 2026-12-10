@@ -44,35 +44,19 @@ interface LinkItem {
   url: string;
 }
 
-interface OcpService {
-  name: string;
-  kind?: string;
-  state: 'warning' | 'critical';
-  ready?: number;
-  desired?: number;
-  reason?: string;
-}
-
 interface OcpCluster {
   id: string;
   short?: string;
   label?: string;
   total: number | null;
-  running: number | null;
-  notReady: number | null;
-  failed: number | null;
-  restarts?: number | null;
   healthPct: number | null;
-  warningServices?: number;
-  criticalServices?: number;
-  services?: OcpService[];
   error?: string | null;
 }
 
 interface OcpHealth {
   error?: string;
   clusters?: OcpCluster[];
-  overall?: { healthPct: number | null; riskScore?: number | null } | null;
+  overall?: { healthPct: number | null; total?: number; running?: number; restarts?: number } | null;
 }
 
 interface Props {
@@ -558,7 +542,14 @@ export default function OpsOverview({
         <div className="mb-2 flex items-start justify-between gap-2">
           <div>
             <div className="text-sm font-bold leading-tight">OpenShift health detection</div>
-            <div className={`text-xs ${muted}`}>Project udp on N1 and N2{ocp?.overall?.healthPct != null ? ` · ${ocp.overall.healthPct}% ready` : ''}</div>
+            <div className={`mt-1 text-base font-bold tabular-nums ${pctTone(ocp?.overall?.healthPct, dark)}`}>
+              {ocp?.overall?.healthPct == null ? '—' : `${ocp.overall.healthPct}%`}
+            </div>
+            <div className={`text-xs ${muted}`}>
+              {ocp?.overall?.total != null
+                ? `Project udp · pods ${ocp.overall.running ?? 0}/${ocp.overall.total} · restarts ${ocp.overall.restarts ?? 0}`
+                : 'Project udp on N1 and N2'}
+            </div>
           </div>
           {ocpLinks[0] ? (
             <a href={ocpLinks[0].url} target="_blank" rel="noopener noreferrer" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{ocpLinks[0].label}</a>
@@ -572,25 +563,7 @@ export default function OpsOverview({
                   <span className="text-sm font-bold">{cluster.short || cluster.id}</span>
                   <span className={`text-sm font-bold tabular-nums ${pctTone(cluster.healthPct, dark)}`}>{cluster.healthPct == null ? '—' : `${cluster.healthPct}%`}</span>
                 </div>
-                <div className={`mt-1 text-xs ${muted}`}>
-                  {cluster.total == null
-                    ? (cluster.error || 'No live summary')
-                    : `ready ${cluster.running ?? 0} · not ready ${cluster.notReady ?? 0} · failed ${cluster.failed ?? 0} · restarts ${cluster.restarts ?? 0}`}
-                </div>
-                {cluster.total != null ? (
-                  <div className="mt-1.5 space-y-1">
-                    {cluster.services == null ? null : (
-                      <>
-                    <div className={`text-[11px] font-bold ${muted}`}>warning {cluster.warningServices ?? 0} · critical {cluster.criticalServices ?? 0}</div>
-                    {(cluster.services || []).length === 0 ? <div className={`text-[11px] ${muted}`}>No warning or critical service</div> : (cluster.services || []).map((service) => (
-                      <div key={`${service.kind || ''}-${service.name}`} className={`truncate text-[11px] font-semibold ${service.state === 'critical' ? (dark ? 'text-rose-200' : 'text-rose-700') : (dark ? 'text-amber-200' : 'text-amber-800')}`} title={`${service.kind || 'Service'} ${service.name}`}>
-                        {service.name} · {service.reason} · {service.ready ?? 0}/{service.desired ?? 0}
-                      </div>
-                    ))}
-                      </>
-                    )}
-                  </div>
-                ) : null}
+                {cluster.total == null && cluster.error ? <div className={`mt-1 text-xs ${muted}`}>{cluster.error}</div> : null}
               </div>
             ))}
           </div>
