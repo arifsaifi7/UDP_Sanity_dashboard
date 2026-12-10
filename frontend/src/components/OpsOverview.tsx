@@ -440,13 +440,12 @@ export default function OpsOverview({
         </article>
       </div>
 
-      <div id="ops-overall" className={`mt-3 w-full md:w-1/2 xl:w-1/4 ${mark('ops-overall')}`}>
+      <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-5">
+      <div id="ops-overall" className={mark('ops-overall')}>
         <Suspense fallback={<div className={`h-64 animate-pulse rounded-xl border ${panel}`} />}>
           <OpsCharts scenarios={visible} dark={dark} panel={panel} muted={muted} />
         </Suspense>
       </div>
-
-      <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
       <div id="ops-noc" className={`rounded-xl border p-3 ${panel} ${mark('ops-noc')}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -508,7 +507,7 @@ export default function OpsOverview({
           Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing} · over 1 hr {brief.buckets.stale}
         </div>
         {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No NOC alert check is loaded.</div> : (
-          <div className="grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid max-h-64 gap-2 overflow-y-auto">
             {categoryBrief.map((row) => {
               const total = row.healthy + row.warning + row.critical + row.ungraded || 1;
               return (
