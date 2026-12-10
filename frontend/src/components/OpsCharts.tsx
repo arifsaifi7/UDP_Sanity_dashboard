@@ -49,7 +49,7 @@ export default function OpsCharts({ scenarios, dark, panel, muted }: Props) {
     <>
       <div className={`flex h-full flex-col rounded-xl border p-3 ${panel}`}>
         <div className="mb-2 flex items-start justify-between gap-2">
-          <div className="text-sm font-bold">Overall health</div>
+          <div className="text-sm font-bold leading-tight">System Health Anomaly</div>
           <div className={`text-right text-[11px] leading-tight ${muted}`}>{scenarios.length} checks<br />{graded} graded</div>
         </div>
         <div className={`text-3xl font-bold tabular-nums leading-none ${pctClass}`}>{healthPct == null ? '—' : `${healthPct}%`}</div>

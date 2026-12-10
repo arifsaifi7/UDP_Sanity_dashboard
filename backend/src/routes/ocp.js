@@ -7,7 +7,7 @@ router.use(authRequired);
 
 router.get('/health', async (req, res) => {
   try {
-    res.json(await ocpHealth.clusterSummary());
+    res.json(await ocpHealth.clusterSummary(req.query.namespace));
   } catch (err) {
     res.status(502).json({
       error: err.message || 'Could not read OpenShift health',

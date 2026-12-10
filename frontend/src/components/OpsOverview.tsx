@@ -15,8 +15,10 @@ import type { Scenario } from '../lib/types';
 import { gradeScenario, nocBrief, tallyBands } from './CategoryVisibility';
 import RecordsWindow from './RecordsWindow';
 import { isOrderScenario, isPipScenario, isSanityScenario, normCategory, OpsDetailTable, PipHealth, ProvisioningRecovery, SanityHealth } from './OpsWidgets';
+import type { OcpHealth } from './OpsOcpBoard';
 
 const OpsCharts = lazy(() => import('./OpsCharts'));
+const OpsOcpBoard = lazy(() => import('./OpsOcpBoard'));
 
 interface AlertRow {
   id: string;
@@ -42,26 +44,6 @@ interface LinkItem {
   id: string;
   label: string;
   url: string;
-}
-
-interface OcpCluster {
-  id: string;
-  short?: string;
-  label?: string;
-  total: number | null;
-  running: number | null;
-  notReady: number | null;
-  failed: number | null;
-  restarts?: number | null;
-  healthPct: number | null;
-  error?: string | null;
-}
-
-interface OcpHealth {
-  error?: string;
-  namespaces?: string[];
-  clusters?: OcpCluster[];
-  overall?: { healthPct: number | null; total: number; running: number; notReady: number; failed: number } | null;
 }
 
 interface Props {
@@ -155,6 +137,7 @@ export default function OpsOverview({
   const [solaceError, setSolaceError] = useState('');
   const [links, setLinks] = useState<LinkItem[]>([]);
   const [ocp, setOcp] = useState<OcpHealth | null>(null);
+  const [ocpNamespace, setOcpNamespace] = useState('udp');
   const [focusId, setFocusId] = useState('');
 
   const visible = useMemo(() => {
@@ -232,7 +215,7 @@ export default function OpsOverview({
     }).catch(() => {
       if (!stop) setLinks([]);
     });
-    api.get<OcpHealth>('/ocp/health').then((response) => {
+    api.get<OcpHealth>('/ocp/health', { params: { namespace: ocpNamespace } }).then((response) => {
       if (!stop) setOcp(response.data || null);
     }).catch((error: any) => {
       if (!stop) setOcp({ error: error?.response?.data?.error || 'OpenShift summary is unavailable', clusters: [] });
@@ -240,7 +223,7 @@ export default function OpsOverview({
     return () => {
       stop = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, ocpNamespace]);
 
   const orderScenarios = visible.filter(isOrderScenario);
   const orderCounts = tallyBands(orderScenarios);
@@ -264,7 +247,7 @@ export default function OpsOverview({
     if (connectionName && counts.ungraded) lines.push(`${counts.ungraded} check${counts.ungraded === 1 ? ' has' : 's have'} no graded result yet.`);
     if (attention) lines.push(`${attention} Solace queue${attention === 1 ? '' : 's'} need attention in the directory.`);
     if (!lines.length) lines.push(graded ? 'Graded checks are healthy, and no open alert is waiting.' : 'Checks are loaded. Results appear after the active database returns them.');
-    lines.push('Host CPU, memory, disk, and OpenShift node capacity are not collected here.');
+    lines.push('OpenShift CPU, memory, and storage appear when the cluster token can read metrics.');
     return lines;
   }, [connectionName, counts, attention, graded]);
 
@@ -449,7 +432,7 @@ export default function OpsOverview({
       <div id="ops-noc" className={`rounded-xl border p-3 ${panel} ${mark('ops-noc')}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-sm font-bold">NOC alert summary</div>
+            <div className="text-sm font-bold leading-tight">Active NOC Alerts</div>
             <div className={`text-xs ${muted}`}>
               {nocScenarios.length === 0 ? 'No NOC alert check is loaded' : brief.healthPct == null ? 'No graded NOC alert yet' : `${brief.healthPct}% of graded NOC alerts are healthy`}
               {' · '}
@@ -546,8 +529,8 @@ export default function OpsOverview({
       <section id="ops-ocp" className={`rounded-xl border p-3 ${panel} ${mark('ops-ocp')}`}>
         <div className="mb-2 flex items-start justify-between gap-2">
           <div>
-            <div className="text-sm font-bold">OpenShift (OCP) summary</div>
-            <div className={`text-xs ${muted}`}>Project udp on N1 and N2{ocp?.overall?.healthPct != null ? ` · ${ocp.overall.healthPct}% ready` : ''}</div>
+            <div className="text-sm font-bold leading-tight">OpenShift Cluster Health detection</div>
+            <div className={`text-xs ${muted}`}>Project {ocpNamespace} on N1 and N2{ocp?.overall?.healthPct != null ? ` · ${ocp.overall.healthPct}% ready` : ''}{ocp?.overall?.riskScore != null ? ` · risk ${ocp.overall.riskScore}` : ''}</div>
           </div>
           {ocpLinks[0] ? (
             <a href={ocpLinks[0].url} target="_blank" rel="noopener noreferrer" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{ocpLinks[0].label}</a>
@@ -573,7 +556,13 @@ export default function OpsOverview({
       </section>
       </div>
 
-      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2">
+      <div className="mt-3">
+        <Suspense fallback={<div className={`h-40 animate-pulse rounded-xl border ${panel}`} />}>
+          <OpsOcpBoard data={ocp} dark={dark} muted={muted} panel={panel} namespace={ocpNamespace} onNamespace={setOcpNamespace} />
+        </Suspense>
+      </div>
+
+      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2 xl:grid-cols-4">
         <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
       </div>
 

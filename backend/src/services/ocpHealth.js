@@ -1,10 +1,16 @@
+const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const path = require('path');
 const { db } = require('../db/store');
 
 const TTL_MS = 60000;
-const NAMESPACE = 'udp';
-let cache = { at: 0, data: null };
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TREND_GAP_MS = 5 * 60 * 1000;
+const TREND_PATH = path.join(__dirname, '..', '..', 'data', 'ocp-health-trend.json');
+const parsedThreshold = Number(process.env.OCP_RESTART_THRESHOLD);
+const RESTART_THRESHOLD = Number.isFinite(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : 5;
+const cache = new Map();
 
 const CLUSTERS = [
   {
@@ -24,6 +30,13 @@ const CLUSTERS = [
     apiEnv: 'OCP_API_N2',
   },
 ];
+
+function cleanNamespace(value) {
+  const name = String(value || 'udp').trim().toLowerCase();
+  if (name === 'all' || name === '*') return 'all';
+  if (/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name)) return name;
+  return 'udp';
+}
 
 function savedPortalBase() {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'quick_links'").get();
@@ -58,12 +71,12 @@ function portalBase() {
   return savedPortalBase();
 }
 
-function getJson(url, headers, insecure) {
+function getJson(url, headers, insecure, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     const lib = url.startsWith('https:') ? https : http;
     const req = lib.get(url, {
       headers,
-      timeout: 25000,
+      timeout: timeoutMs,
       rejectUnauthorized: !insecure,
     }, (res) => {
       const chunks = [];
@@ -96,6 +109,41 @@ function getJson(url, headers, insecure) {
   });
 }
 
+function cpuCores(quantity) {
+  const text = String(quantity || '').trim();
+  if (!text) return null;
+  if (text.endsWith('n')) return Number(text.slice(0, -1)) / 1e9;
+  if (text.endsWith('u')) return Number(text.slice(0, -1)) / 1e6;
+  if (text.endsWith('m')) return Number(text.slice(0, -1)) / 1000;
+  const amount = Number(text);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function bytesOf(quantity) {
+  const match = String(quantity || '').trim().match(/^([0-9.]+)([KMGTP]i?)?$/);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount)) return null;
+  const scale = {
+    K: 1000,
+    M: 1000 ** 2,
+    G: 1000 ** 3,
+    T: 1000 ** 4,
+    P: 1000 ** 5,
+    Ki: 1024,
+    Mi: 1024 ** 2,
+    Gi: 1024 ** 3,
+    Ti: 1024 ** 4,
+    Pi: 1024 ** 5,
+  };
+  return amount * (scale[match[2]] || 1);
+}
+
+function pct(used, capacity) {
+  if (used == null || !capacity) return null;
+  return Math.max(0, Math.min(100, Math.round((used * 100) / capacity)));
+}
+
 function podKpis(items) {
   const pods = Array.isArray(items) ? items : [];
   let running = 0;
@@ -124,6 +172,119 @@ function podKpis(items) {
   };
 }
 
+function podReady(pod) {
+  const containers = (pod.spec && pod.spec.containers) || [];
+  const statuses = (pod.status && pod.status.containerStatuses) || [];
+  const ready = statuses.filter((item) => item.ready).length;
+  return containers.length > 0 && ready === containers.length;
+}
+
+function podRestarts(pod) {
+  const statuses = (pod.status && pod.status.containerStatuses) || [];
+  return statuses.reduce((sum, item) => sum + (Number(item.restartCount) || 0), 0);
+}
+
+function metricMap(body) {
+  const map = new Map();
+  ((body && body.items) || []).forEach((item) => {
+    const name = item.metadata && item.metadata.name;
+    const namespace = (item.metadata && item.metadata.namespace) || '';
+    if (!name) return;
+    let cpu = 0;
+    let memory = 0;
+    let saw = false;
+    (item.containers || []).forEach((container) => {
+      const cores = cpuCores(container.usage && container.usage.cpu);
+      const memoryBytes = bytesOf(container.usage && container.usage.memory);
+      if (cores != null) {
+        cpu += cores;
+        saw = true;
+      }
+      if (memoryBytes != null) {
+        memory += memoryBytes;
+        saw = true;
+      }
+    });
+    if (saw) map.set(`${namespace}/${name}`, { cpu, memory });
+  });
+  return map;
+}
+
+function nodeUsage(body) {
+  let cpu = 0;
+  let memory = 0;
+  let count = 0;
+  ((body && body.items) || []).forEach((item) => {
+    const cores = cpuCores(item.usage && item.usage.cpu);
+    const memoryBytes = bytesOf(item.usage && item.usage.memory);
+    if (cores == null && memoryBytes == null) return;
+    cpu += cores || 0;
+    memory += memoryBytes || 0;
+    count += 1;
+  });
+  return count ? { cpu, memory } : null;
+}
+
+function nodeCapacity(body) {
+  let cpu = 0;
+  let memory = 0;
+  let ready = 0;
+  let notReady = 0;
+  let counted = 0;
+  ((body && body.items) || []).forEach((node) => {
+    const allocatable = (node.status && node.status.allocatable) || {};
+    const cores = cpuCores(allocatable.cpu);
+    const memoryBytes = bytesOf(allocatable.memory);
+    if (cores != null) cpu += cores;
+    if (memoryBytes != null) memory += memoryBytes;
+    counted += 1;
+    const readyCondition = ((node.status && node.status.conditions) || []).find((item) => item.type === 'Ready');
+    if (readyCondition && readyCondition.status === 'True') ready += 1;
+    else notReady += 1;
+  });
+  if (!counted) return null;
+  return { cpu, memory, ready, notReady };
+}
+
+function riskScore(input) {
+  let risk = 0;
+  let signals = 0;
+  if (input.cpuPct != null) {
+    signals += 1;
+    risk += input.cpuPct > 85 ? 25 : input.cpuPct > 70 ? 10 : 0;
+  }
+  if (input.memoryPct != null) {
+    signals += 1;
+    risk += input.memoryPct > 85 ? 25 : input.memoryPct > 70 ? 10 : 0;
+  }
+  if (input.storagePct != null) {
+    signals += 1;
+    risk += input.storagePct > 90 ? 25 : input.storagePct > 75 ? 10 : 0;
+  }
+  if (input.failed) risk += Math.min(20, input.failed * 5);
+  if (input.notReadyNodes) risk += Math.min(15, input.notReadyNodes * 8);
+  if (input.highRestarts) risk += Math.min(15, input.highRestarts * 5);
+  if (!signals && !input.failed && !input.notReadyNodes && !input.highRestarts && input.total == null) return null;
+  return Math.min(100, risk);
+}
+
+function podRows(pods, metrics) {
+  return (Array.isArray(pods) ? pods : []).map((pod) => {
+    const name = pod.metadata && pod.metadata.name;
+    const namespace = (pod.metadata && pod.metadata.namespace) || '';
+    const usage = metrics.get(`${namespace}/${name}`) || null;
+    return {
+      name,
+      namespace,
+      phase: String((pod.status && pod.status.phase) || 'Unknown'),
+      ready: podReady(pod),
+      restarts: podRestarts(pod),
+      cpu: usage ? Math.round(usage.cpu * 100) / 100 : null,
+      memoryMi: usage ? Math.round(usage.memory / (1024 * 1024)) : null,
+    };
+  }).filter((row) => row.name);
+}
+
 function emptyCluster(cluster, error) {
   return {
     id: cluster.id,
@@ -135,89 +296,246 @@ function emptyCluster(cluster, error) {
     failed: null,
     restarts: null,
     healthPct: null,
+    cpuPct: null,
+    memoryPct: null,
+    storagePct: null,
+    readyNodes: null,
+    notReadyNodes: null,
+    riskScore: null,
+    alerts: [],
+    failedPods: [],
+    highRestartPods: [],
+    hotspots: [],
     error,
   };
 }
 
-async function readCluster(cluster) {
+async function storagePct(api, headers) {
+  const query = '100 * (1 - sum(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}) / sum(node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}))';
+  const url = `${api}/api/v1/namespaces/openshift-monitoring/services/https:prometheus-k8s:9091/proxy/api/v1/query?query=${encodeURIComponent(query)}`;
+  const body = await getJson(url, headers, true, 8000);
+  const value = Number(body && body.data && body.data.result && body.data.result[0] && body.data.result[0].value && body.data.result[0].value[1]);
+  if (!Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+async function readCluster(cluster, namespace) {
   const token = String(process.env[cluster.tokenEnv] || '').trim();
   const api = String(process.env[cluster.apiEnv] || cluster.api).trim().replace(/\/+$/, '');
   if (!token) return emptyCluster(cluster, 'No token is configured for this cluster');
+  const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+  const podPath = namespace === 'all'
+    ? '/api/v1/pods'
+    : `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods`;
+  const metricPath = namespace === 'all'
+    ? '/apis/metrics.k8s.io/v1beta1/pods'
+    : `/apis/metrics.k8s.io/v1beta1/namespaces/${encodeURIComponent(namespace)}/pods`;
   try {
-    const body = await getJson(
-      `${api}/api/v1/namespaces/${NAMESPACE}/pods`,
-      { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      true
-    );
+    const body = await getJson(`${api}${podPath}`, headers, true);
+    const kpis = podKpis(body.items);
+    const [nodes, nodeMetrics, podMetrics, storage] = await Promise.all([
+      getJson(`${api}/api/v1/nodes`, headers, true, 12000).catch(() => null),
+      getJson(`${api}/apis/metrics.k8s.io/v1beta1/nodes`, headers, true, 8000).catch(() => null),
+      getJson(`${api}${metricPath}`, headers, true, 8000).catch(() => null),
+      storagePct(api, headers).catch(() => null),
+    ]);
+    const capacity = nodeCapacity(nodes);
+    const usage = nodeUsage(nodeMetrics);
+    const cpuPct = capacity && usage ? pct(usage.cpu, capacity.cpu) : null;
+    const memoryPct = capacity && usage ? pct(usage.memory, capacity.memory) : null;
+    const rows = podRows(body.items, metricMap(podMetrics));
+    const failedPods = rows.filter((row) => row.phase === 'Failed').slice(0, 12);
+    const highRestartPods = rows
+      .filter((row) => row.restarts > RESTART_THRESHOLD)
+      .sort((a, b) => b.restarts - a.restarts)
+      .slice(0, 8);
+    const hotspots = rows
+      .filter((row) => row.cpu != null || row.memoryMi != null)
+      .sort((a, b) => (b.cpu || 0) - (a.cpu || 0) || (b.memoryMi || 0) - (a.memoryMi || 0))
+      .slice(0, 5);
+    const alerts = [];
+    if (cpuPct != null && cpuPct > 85) alerts.push('CPU above 85%');
+    if (memoryPct != null && memoryPct > 85) alerts.push('Memory above 85%');
+    if (storage != null && storage > 90) alerts.push('Storage above 90%');
+    if (highRestartPods.length) alerts.push(`${highRestartPods.length} pods restarted more than ${RESTART_THRESHOLD} times`);
+    const score = riskScore({
+      cpuPct,
+      memoryPct,
+      storagePct: storage,
+      failed: kpis.failed,
+      notReadyNodes: capacity ? capacity.notReady : 0,
+      highRestarts: highRestartPods.length,
+      total: kpis.total,
+    });
     return {
       id: cluster.id,
       label: cluster.label,
       short: cluster.short,
-      ...podKpis(body.items),
+      ...kpis,
+      cpuPct,
+      memoryPct,
+      storagePct: storage,
+      readyNodes: capacity ? capacity.ready : null,
+      notReadyNodes: capacity ? capacity.notReady : null,
+      riskScore: score,
+      alerts,
+      failedPods,
+      highRestartPods,
+      hotspots,
       error: null,
     };
   } catch (err) {
     const status = err && err.status;
     const message = status === 401 || status === 403
-      ? 'Cluster token expired or cannot list pods in udp'
+      ? `Cluster token expired or cannot list pods in ${namespace}`
       : (err && err.message) || 'Could not read this cluster';
     return emptyCluster(cluster, message);
   }
 }
 
+function mean(rows, key) {
+  const values = rows.map((row) => row[key]).filter((value) => typeof value === 'number');
+  if (!values.length) return null;
+  return Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
+}
+
 function overallOf(clusters) {
   const live = clusters.filter((row) => row.total != null);
-  const overall = { total: 0, running: 0, notReady: 0, failed: 0, restarts: 0, healthPct: null };
+  const overall = {
+    total: 0,
+    running: 0,
+    notReady: 0,
+    failed: 0,
+    restarts: 0,
+    healthPct: null,
+    cpuPct: mean(live, 'cpuPct'),
+    memoryPct: mean(live, 'memoryPct'),
+    storagePct: mean(live, 'storagePct'),
+    riskScore: mean(live, 'riskScore'),
+    readyNodes: 0,
+    notReadyNodes: 0,
+    highRestarts: 0,
+  };
   live.forEach((row) => {
     overall.total += row.total;
     overall.running += row.running || 0;
     overall.notReady += row.notReady || 0;
     overall.failed += row.failed || 0;
     overall.restarts += row.restarts || 0;
+    overall.readyNodes += row.readyNodes || 0;
+    overall.notReadyNodes += row.notReadyNodes || 0;
+    overall.highRestarts += (row.highRestartPods || []).length;
   });
+  if (!live.some((row) => row.readyNodes != null)) {
+    overall.readyNodes = null;
+    overall.notReadyNodes = null;
+  }
   if (live.length) overall.healthPct = overall.total ? Math.round((overall.running * 100) / overall.total) : null;
   return overall;
 }
 
-async function fromClusters() {
-  const clusters = [];
-  for (const cluster of CLUSTERS) {
-    clusters.push(await readCluster(cluster));
+function readTrend() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(TREND_PATH, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    return [];
   }
+}
+
+function recordTrend(namespace, clusters) {
+  try {
+    const now = Date.now();
+    const kept = readTrend().filter((point) => now - Date.parse(point.t) < DAY_MS);
+    clusters.filter((row) => row.total != null).forEach((row) => {
+      const last = [...kept].reverse().find((point) => point.id === row.id && point.namespace === namespace);
+      if (last && now - Date.parse(last.t) < TREND_GAP_MS) return;
+      kept.push({
+        t: new Date(now).toISOString(),
+        id: row.id,
+        namespace,
+        cpu: row.cpuPct,
+        memory: row.memoryPct,
+        storage: row.storagePct,
+        health: row.healthPct,
+        restarts: row.restarts,
+        risk: row.riskScore,
+      });
+    });
+    fs.mkdirSync(path.dirname(TREND_PATH), { recursive: true });
+    fs.writeFileSync(TREND_PATH, JSON.stringify(kept));
+    return kept.filter((point) => point.namespace === namespace);
+  } catch (err) {
+    return readTrend().filter((point) => point.namespace === namespace);
+  }
+}
+
+async function listNamespaces() {
+  for (const cluster of CLUSTERS) {
+    const token = String(process.env[cluster.tokenEnv] || '').trim();
+    if (!token) continue;
+    const api = String(process.env[cluster.apiEnv] || cluster.api).trim().replace(/\/+$/, '');
+    try {
+      const body = await getJson(
+        `${api}/api/v1/namespaces`,
+        { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        true,
+        8000
+      );
+      const names = ((body && body.items) || [])
+        .map((item) => item.metadata && item.metadata.name)
+        .filter((name) => typeof name === 'string' && /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name));
+      if (names.length) return names.sort();
+    } catch (err) {
+      /* the next cluster may be allowed to list namespaces */
+    }
+  }
+  return [];
+}
+
+async function fromClusters(namespace) {
+  const [clusters, names] = await Promise.all([
+    Promise.all(CLUSTERS.map((cluster) => readCluster(cluster, namespace))),
+    listNamespaces(),
+  ]);
+  const namespaces = names.length ? ['all', ...names] : ['udp', 'all'];
   return {
     fetchedAt: new Date().toISOString(),
-    namespaces: [NAMESPACE],
+    namespace,
+    namespaces,
+    restartThreshold: RESTART_THRESHOLD,
     clusters,
     overall: overallOf(clusters),
+    trend: recordTrend(namespace, clusters),
     error: '',
   };
 }
 
-async function fromPortal() {
+async function fromPortal(namespace) {
   const base = portalBase();
   const token = String(process.env.UDP_HEALTH_TOKEN || '').trim();
   if (!base) {
-    return { error: 'No OpenShift portal link is saved, and OCP_TOKEN_N1 / OCP_TOKEN_N2 are not set', clusters: [], overall: null, namespaces: [NAMESPACE] };
+    return { error: 'No OpenShift portal link is saved, and OCP_TOKEN_N1 / OCP_TOKEN_N2 are not set', clusters: [], overall: null, namespaces: [namespace], namespace };
   }
   if (!token) {
-    return { error: 'Set OCP_TOKEN_N1 and OCP_TOKEN_N2 on this server', clusters: [], overall: null, namespaces: [NAMESPACE] };
+    return { error: 'Set OCP_TOKEN_N1 and OCP_TOKEN_N2 on this server', clusters: [], overall: null, namespaces: [namespace], namespace };
   }
   try {
     const data = await getJson(
-      `${base}/api/cluster-health?namespaces=${NAMESPACE}`,
+      `${base}/api/cluster-health?namespaces=${encodeURIComponent(namespace === 'all' ? 'udp' : namespace)}`,
       { Authorization: `Bearer ${token}`, Accept: 'application/json' },
       process.env.OCP_SANITY_TLS !== '1'
     );
     if (!Array.isArray(data.clusters)) {
-      return { error: 'OpenShift portal did not return a cluster summary', clusters: [], overall: null, namespaces: [NAMESPACE] };
+      return { error: 'OpenShift portal did not return a cluster summary', clusters: [], overall: null, namespaces: [namespace], namespace };
     }
-    return { ...data, error: data.error || '' };
+    return { ...data, namespace, error: data.error || '' };
   } catch (err) {
     const status = err && err.status;
     if (status === 404) {
-      return { error: 'The OCP portal has no /api/cluster-health yet. Set OCP_TOKEN_N1 and OCP_TOKEN_N2 on this server instead.', clusters: [], overall: null, namespaces: [NAMESPACE] };
+      return { error: 'The OCP portal has no /api/cluster-health yet. Set OCP_TOKEN_N1 and OCP_TOKEN_N2 on this server instead.', clusters: [], overall: null, namespaces: [namespace], namespace };
     }
-    return { error: (err && err.message) || 'Could not read the OpenShift portal', clusters: [], overall: null, namespaces: [NAMESPACE] };
+    return { error: (err && err.message) || 'Could not read the OpenShift portal', clusters: [], overall: null, namespaces: [namespace], namespace };
   }
 }
 
@@ -225,11 +543,13 @@ function tokensConfigured() {
   return CLUSTERS.some((cluster) => String(process.env[cluster.tokenEnv] || '').trim());
 }
 
-async function clusterSummary() {
-  if (cache.data && Date.now() - cache.at < TTL_MS) return cache.data;
-  const payload = tokensConfigured() ? await fromClusters() : await fromPortal();
+async function clusterSummary(namespace) {
+  const key = cleanNamespace(namespace);
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < TTL_MS) return hit.data;
+  const payload = tokensConfigured() ? await fromClusters(key) : await fromPortal(key);
   if (payload.clusters && payload.clusters.some((row) => row.total != null)) {
-    cache = { at: Date.now(), data: payload };
+    cache.set(key, { at: Date.now(), data: payload });
   }
   return payload;
 }

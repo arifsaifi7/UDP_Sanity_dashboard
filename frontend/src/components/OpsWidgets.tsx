@@ -28,11 +28,13 @@ export function isOrderScenario(scenario: Scenario) {
   return /bill[\s-]*feed/i.test(category) || /^order$/i.test(category);
 }
 
-export function recoverySide(scenario: Scenario): 'Unbarring' | 'Resumption' | null {
+export function recoverySide(scenario: Scenario): 'Unbarring' | 'Barring' | 'Resumption' | 'Suspension' | null {
   if (!/^trend$/i.test(normCategory(scenario.category))) return null;
   const text = `${scenario.name || ''} ${scenario.status_row || ''}`;
   if (/unbarr/i.test(text)) return 'Unbarring';
+  if (/suspen/i.test(text)) return 'Suspension';
   if (/resum/i.test(text)) return 'Resumption';
+  if (/\bbarr/i.test(text)) return 'Barring';
   return null;
 }
 
@@ -131,7 +133,7 @@ export function ProvisioningRecovery({
   onOpen: (scenario: Scenario) => void;
 }) {
   const needle = query.trim().toLowerCase();
-  const groups = (['Unbarring', 'Resumption'] as const).map((title) => ({
+  const groups = (['Unbarring', 'Barring', 'Resumption', 'Suspension'] as const).map((title) => ({
     title,
     items: scenarios.filter((scenario) => {
       if (recoverySide(scenario) !== title) return false;
@@ -155,7 +157,7 @@ export function ProvisioningRecovery({
       });
     });
     const columns = Array.from(hours).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    downloadCsv('trend-unbarring-resumption.csv', ['side', 'check', 'series', ...columns], body.map((item) => [item.side, item.check, item.series, ...columns.map((column) => item.row[column] ?? '')]));
+    downloadCsv('trend-checks.csv', ['side', 'check', 'series', ...columns], body.map((item) => [item.side, item.check, item.series, ...columns.map((column) => item.row[column] ?? '')]));
   };
 
   return (
@@ -238,7 +240,7 @@ export function PipHealth({
     <section className={`rounded-xl border p-3 ${panel}`}>
       <div className="mb-2 flex items-start justify-between gap-2">
         <div>
-          <div className="text-sm font-bold">Provisioning in progress (PIP)</div>
+          <div className="text-sm font-bold leading-tight">Pending Orders Under Provisioning</div>
           <div className={`text-xs ${muted}`}>{items.length} checks · {total.toLocaleString()} from the saved counts</div>
         </div>
         <ExportButton
