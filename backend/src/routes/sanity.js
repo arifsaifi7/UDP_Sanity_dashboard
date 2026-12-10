@@ -13,26 +13,8 @@ function minuteLiteral(value) {
   return String(minutes);
 }
 
-function startDateWindow(column, fromMins, toMins) {
-  const from = minuteLiteral(fromMins);
-  const to = minuteLiteral(toMins);
-  if (!from || to == null || Number(from) < 1 || Number(to) >= Number(from)) return null;
-  const end = to === '0' ? 'SYSDATE' : `SYSDATE - INTERVAL '${to}' MINUTE`;
-  return `${column} >= SYSDATE - INTERVAL '${from}' MINUTE AND ${column} <= ${end}`;
-}
-
-const FLOW_PAIRS = [
-  { lob: 'BLACK', lobId: 1, action: 'UNBARRING' },
-  { lob: 'BLACK', lobId: 1, action: 'RESUMPTION' },
-  { lob: 'TELEMEDIA', lobId: 3, action: 'UNBARRING' },
-  { lob: 'TELEMEDIA', lobId: 3, action: 'RESUMPTION' },
-  { lob: 'MOBILITY', lobId: 4, action: 'UNBARRING' },
-  { lob: 'MOBILITY', lobId: 4, action: 'RESUMPTION' },
-];
-
-function viewSql(windowSql) {
-  return `
-SELECT
+const FLOW_SQL_KEY = 'sanity_lob_flow_sql';
+const DEFAULT_FLOW_SQL = `SELECT
     LOB,
     ACTION_NAME,
     LOB_NAME,
@@ -44,30 +26,24 @@ SELECT
     SUM(NVL(PROFILE_CLOSE, 0)) AS PROFILE_CLOSE,
     SUM(NVL(PTP_BULK, 0)) AS PTP_BULK
 FROM ALL_LOB_UNBARRING_RESUMPTION
-WHERE ${windowSql.replace(/a\.START_DATE/g, 'START_DATE')}
+WHERE START_DATE >= SYSDATE - INTERVAL '{from_mins}' MINUTE
+  AND START_DATE <= SYSDATE - INTERVAL '{to_mins}' MINUTE
 GROUP BY LOB, ACTION_NAME, LOB_NAME
 ORDER BY LOB, ACTION_NAME, LOB_NAME`;
+
+function flowSqlTemplate() {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(FLOW_SQL_KEY);
+  const saved = row && String(row.value || '').trim();
+  if (saved && /^select\b/i.test(saved) && saved.includes('{from_mins}') && saved.includes('{to_mins}')) return saved;
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(FLOW_SQL_KEY, DEFAULT_FLOW_SQL);
+  return DEFAULT_FLOW_SQL;
 }
 
-function pairSql(pair, windowSql) {
-  return `
-SELECT
-    '${pair.lob}' AS LOB,
-    '${pair.action}' AS ACTION_NAME,
-    '${pair.lob}' AS LOB_NAME,
-    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'COMPLETED' THEN 1 END) AS COMPLETED,
-    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'SOFT SUCCESS' THEN 1 END) AS SOFT_SUCCESS,
-    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'FAILED' THEN 1 END) AS FAILED,
-    COUNT(CASE WHEN UPPER(TRIM(a.STATUS)) = 'INITIATED' THEN 1 END) AS INITIATED,
-    0 AS PROFILE_ACTIVE,
-    0 AS PROFILE_CLOSE,
-    0 AS PTP_BULK
-FROM UDP_USER.order_details@udprpt a
-JOIN UDP_USER.DUNNING_profile_details@udprpt b
-    ON a.DUNNING_PROFILE_ID = b.DUNNING_PROFILE_ID
-WHERE ${windowSql}
-  AND a.ACTION_NAME = '${pair.action}'
-  AND b.LOB_ID = ${pair.lobId}`;
+function flowSql(fromMins, toMins) {
+  const from = minuteLiteral(fromMins);
+  const to = minuteLiteral(toMins);
+  if (!from || to == null || Number(from) < 1 || Number(to) >= Number(from)) return null;
+  return flowSqlTemplate().split('{from_mins}').join(from).split('{to_mins}').join(to);
 }
 
 function fieldOf(row, name) {
@@ -105,30 +81,19 @@ function oracleText(err) {
 router.get('/lob-flow', async (req, res) => {
   const fromMins = Math.trunc(Number(req.query.fromMinutes));
   const toMins = Math.trunc(Number(req.query.toMinutes || 0));
-  const windowSql = startDateWindow('a.START_DATE', fromMins, toMins);
-  if (!windowSql) {
+  const sql = flowSql(fromMins, toMins);
+  if (!sql) {
     return res.status(400).json({ error: 'Choose a window from 1 minute up to 7 days, with the start before the end.', rows: [] });
   }
   const conn = db.prepare('SELECT * FROM db_connections WHERE is_active = 1 LIMIT 1').get();
   if (!conn) return res.status(400).json({ error: 'No active DB connection configured', rows: [] });
   try {
-    const viewed = await runQuery(conn, viewSql(windowSql), {}, { maxRows: 500, callTimeout: 20000 });
+    const viewed = await runQuery(conn, sql, {}, { maxRows: 500, callTimeout: 50000, interactive: true });
     return res.json({ fromMinutes: fromMins, toMinutes: toMins, rows: (viewed || []).map(lobFlowRow) });
-  } catch (viewErr) {
-    console.warn('[sanity] ALL_LOB_UNBARRING_RESUMPTION:', oracleText(viewErr));
+  } catch (err) {
+    console.warn('[sanity] ALL_LOB_UNBARRING_RESUMPTION:', oracleText(err));
+    return res.status(502).json({ error: oracleText(err), rows: [] });
   }
-  const settled = await Promise.allSettled(FLOW_PAIRS.map((pair) => (
-    runQuery(conn, pairSql(pair, windowSql), {}, { maxRows: 5, callTimeout: 15000 })
-      .then((rows) => lobFlowRow(Object.assign({ LOB: pair.lob, ACTION_NAME: pair.action, LOB_NAME: pair.lob }, (rows && rows[0]) || {})))
-  )));
-  const rows = settled.filter((item) => item.status === 'fulfilled').map((item) => item.value);
-  if (!rows.length) {
-    const failed = settled.find((item) => item.status === 'rejected');
-    const reason = failed && failed.status === 'rejected' ? failed.reason : null;
-    console.warn('[sanity] order window:', oracleText(reason));
-    return res.status(502).json({ error: oracleText(reason), rows: [] });
-  }
-  res.json({ fromMinutes: fromMins, toMinutes: toMins, rows });
 });
 
 const MAX_ROWS = 30;

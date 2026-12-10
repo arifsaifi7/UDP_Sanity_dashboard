@@ -138,7 +138,7 @@ export default function SanityFlow() {
       if (flight.current) return;
       flight.current = true;
       setLoading(true);
-      api.get<FlowResponse>('/sanity/lob-flow', { params: span, timeout: 25000 }).then((response) => {
+      api.get<FlowResponse>('/sanity/lob-flow', { params: span, timeout: 70000 }).then((response) => {
         if (stop) return;
         setRows(response.data?.rows || []);
         setError(response.data?.error || '');
