@@ -285,6 +285,122 @@ function podRows(pods, metrics) {
   }).filter((row) => row.name);
 }
 
+function cpuMillicores(quantity) {
+  const cores = cpuCores(quantity);
+  return cores == null ? null : cores * 1000;
+}
+
+function podLimit(pod) {
+  let cpu = 0;
+  let memory = 0;
+  let hasCpu = false;
+  let hasMem = false;
+  ((pod.spec && pod.spec.containers) || []).forEach((container) => {
+    const limits = (container.resources && container.resources.limits) || {};
+    const cpuM = cpuMillicores(limits.cpu);
+    const memoryBytes = bytesOf(limits.memory);
+    if (cpuM != null && cpuM > 0) {
+      cpu += cpuM;
+      hasCpu = true;
+    }
+    if (memoryBytes != null && memoryBytes > 0) {
+      memory += memoryBytes;
+      hasMem = true;
+    }
+  });
+  return { cpu: hasCpu ? cpu : null, memory: hasMem ? memory : null };
+}
+
+function labelsMatch(labels, selector) {
+  const keys = Object.keys(selector || {});
+  if (!keys.length) return false;
+  return keys.every((key) => labels[key] === selector[key]);
+}
+
+function resourceAlert(cpuPct, memoryPct) {
+  const values = [cpuPct, memoryPct].filter((value) => typeof value === 'number');
+  if (!values.length) return null;
+  const worst = Math.max(...values);
+  if (worst >= 90) return 'crit';
+  if (worst >= 70) return 'warn';
+  return null;
+}
+
+function workloadItems(body, kind) {
+  return ((body && body.items) || []).map((obj) => {
+    const spec = obj.spec || {};
+    const status = obj.status || {};
+    const desired = spec.replicas || 0;
+    const ready = status.readyReplicas || 0;
+    let availability = 'healthy';
+    if (!desired) availability = 'zero';
+    else if (!ready) availability = 'down';
+    else if (ready < desired) availability = 'degraded';
+    return {
+      kind,
+      name: (obj.metadata && obj.metadata.name) || '',
+      desired,
+      ready,
+      availability,
+      selector: (spec.selector && spec.selector.matchLabels) || {},
+    };
+  }).filter((item) => item.name);
+}
+
+async function serviceAttention(api, headers, namespace, pods, metrics) {
+  const empty = { warning: 0, critical: 0, services: [] };
+  if (namespace === 'all') return empty;
+  const [deployments, sets] = await Promise.all([
+    getJson(`${api}/apis/apps/v1/namespaces/${encodeURIComponent(namespace)}/deployments`, headers, true, 12000).catch(() => null),
+    getJson(`${api}/apis/apps/v1/namespaces/${encodeURIComponent(namespace)}/statefulsets`, headers, true, 12000).catch(() => null),
+  ]);
+  if (!deployments && !sets) return { warning: null, critical: null, services: null };
+  const workloads = [
+    ...workloadItems(deployments, 'Deployment'),
+    ...workloadItems(sets, 'StatefulSet'),
+  ];
+  const services = [];
+  workloads.forEach((workload) => {
+    let worst = null;
+    (pods || []).forEach((pod) => {
+      const labels = (pod.metadata && pod.metadata.labels) || {};
+      if (!labelsMatch(labels, workload.selector)) return;
+      const name = pod.metadata && pod.metadata.name;
+      const podNamespace = (pod.metadata && pod.metadata.namespace) || namespace;
+      const usage = metrics.get(`${podNamespace}/${name}`);
+      const limits = podLimit(pod);
+      if (!usage) return;
+      const cpuPct = limits.cpu ? (usage.cpu * 1000 * 100) / limits.cpu : null;
+      const memoryPct = limits.memory ? (usage.memory * 100) / limits.memory : null;
+      const level = resourceAlert(cpuPct, memoryPct);
+      if (level === 'crit') worst = 'crit';
+      else if (level === 'warn' && worst !== 'crit') worst = 'warn';
+    });
+    let state = null;
+    if (workload.availability === 'down' || worst === 'crit') state = 'critical';
+    else if (workload.availability === 'degraded' || worst === 'warn') state = 'warning';
+    if (!state) return;
+    let reason = 'resource warning';
+    if (workload.availability === 'down') reason = 'down';
+    else if (workload.availability === 'degraded') reason = 'degraded';
+    else if (worst === 'crit') reason = 'resource critical';
+    services.push({
+      name: workload.name,
+      kind: workload.kind,
+      state,
+      ready: workload.ready,
+      desired: workload.desired,
+      reason,
+    });
+  });
+  services.sort((a, b) => (a.state === b.state ? a.name.localeCompare(b.name) : a.state === 'critical' ? -1 : 1));
+  return {
+    warning: services.filter((item) => item.state === 'warning').length,
+    critical: services.filter((item) => item.state === 'critical').length,
+    services: services.slice(0, 6),
+  };
+}
+
 function emptyCluster(cluster, error) {
   return {
     id: cluster.id,
@@ -306,6 +422,9 @@ function emptyCluster(cluster, error) {
     failedPods: [],
     highRestartPods: [],
     hotspots: [],
+    warningServices: 0,
+    criticalServices: 0,
+    services: [],
     error,
   };
 }
@@ -343,7 +462,9 @@ async function readCluster(cluster, namespace) {
     const usage = nodeUsage(nodeMetrics);
     const cpuPct = capacity && usage ? pct(usage.cpu, capacity.cpu) : null;
     const memoryPct = capacity && usage ? pct(usage.memory, capacity.memory) : null;
-    const rows = podRows(body.items, metricMap(podMetrics));
+    const metrics = metricMap(podMetrics);
+    const attention = await serviceAttention(api, headers, namespace, body.items, metrics);
+    const rows = podRows(body.items, metrics);
     const failedPods = rows.filter((row) => row.phase === 'Failed').slice(0, 12);
     const highRestartPods = rows
       .filter((row) => row.restarts > RESTART_THRESHOLD)
@@ -382,6 +503,9 @@ async function readCluster(cluster, namespace) {
       failedPods,
       highRestartPods,
       hotspots,
+      warningServices: attention.warning,
+      criticalServices: attention.critical,
+      services: attention.services,
       error: null,
     };
   } catch (err) {

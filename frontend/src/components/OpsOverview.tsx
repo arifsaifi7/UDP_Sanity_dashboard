@@ -15,10 +15,8 @@ import type { Scenario } from '../lib/types';
 import { gradeScenario, nocBrief, tallyBands } from './CategoryVisibility';
 import RecordsWindow from './RecordsWindow';
 import { isOrderScenario, isPipScenario, isSanityScenario, normCategory, OpsDetailTable, PipHealth, ProvisioningRecovery, SanityHealth } from './OpsWidgets';
-import type { OcpHealth } from './OpsOcpBoard';
 
 const OpsCharts = lazy(() => import('./OpsCharts'));
-const OpsOcpBoard = lazy(() => import('./OpsOcpBoard'));
 
 interface AlertRow {
   id: string;
@@ -44,6 +42,37 @@ interface LinkItem {
   id: string;
   label: string;
   url: string;
+}
+
+interface OcpService {
+  name: string;
+  kind?: string;
+  state: 'warning' | 'critical';
+  ready?: number;
+  desired?: number;
+  reason?: string;
+}
+
+interface OcpCluster {
+  id: string;
+  short?: string;
+  label?: string;
+  total: number | null;
+  running: number | null;
+  notReady: number | null;
+  failed: number | null;
+  restarts?: number | null;
+  healthPct: number | null;
+  warningServices?: number;
+  criticalServices?: number;
+  services?: OcpService[];
+  error?: string | null;
+}
+
+interface OcpHealth {
+  error?: string;
+  clusters?: OcpCluster[];
+  overall?: { healthPct: number | null; riskScore?: number | null } | null;
 }
 
 interface Props {
@@ -137,7 +166,6 @@ export default function OpsOverview({
   const [solaceError, setSolaceError] = useState('');
   const [links, setLinks] = useState<LinkItem[]>([]);
   const [ocp, setOcp] = useState<OcpHealth | null>(null);
-  const [ocpNamespace, setOcpNamespace] = useState('udp');
   const [focusId, setFocusId] = useState('');
 
   const visible = useMemo(() => {
@@ -215,7 +243,7 @@ export default function OpsOverview({
     }).catch(() => {
       if (!stop) setLinks([]);
     });
-    api.get<OcpHealth>('/ocp/health', { params: { namespace: ocpNamespace } }).then((response) => {
+    api.get<OcpHealth>('/ocp/health', { params: { namespace: 'udp' } }).then((response) => {
       if (!stop) setOcp(response.data || null);
     }).catch((error: any) => {
       if (!stop) setOcp({ error: error?.response?.data?.error || 'OpenShift summary is unavailable', clusters: [] });
@@ -223,7 +251,7 @@ export default function OpsOverview({
     return () => {
       stop = true;
     };
-  }, [refreshKey, ocpNamespace]);
+  }, [refreshKey]);
 
   const orderScenarios = visible.filter(isOrderScenario);
   const orderCounts = tallyBands(orderScenarios);
@@ -529,8 +557,8 @@ export default function OpsOverview({
       <section id="ops-ocp" className={`rounded-xl border p-3 ${panel} ${mark('ops-ocp')}`}>
         <div className="mb-2 flex items-start justify-between gap-2">
           <div>
-            <div className="text-sm font-bold leading-tight">OpenShift Cluster Health detection</div>
-            <div className={`text-xs ${muted}`}>Project {ocpNamespace} on N1 and N2{ocp?.overall?.healthPct != null ? ` · ${ocp.overall.healthPct}% ready` : ''}{ocp?.overall?.riskScore != null ? ` · risk ${ocp.overall.riskScore}` : ''}</div>
+            <div className="text-sm font-bold leading-tight">OpenShift health detection</div>
+            <div className={`text-xs ${muted}`}>Project udp on N1 and N2{ocp?.overall?.healthPct != null ? ` · ${ocp.overall.healthPct}% ready` : ''}</div>
           </div>
           {ocpLinks[0] ? (
             <a href={ocpLinks[0].url} target="_blank" rel="noopener noreferrer" className={`text-xs font-bold ${dark ? 'text-sky-200' : 'text-sky-800'}`}>{ocpLinks[0].label}</a>
@@ -549,17 +577,25 @@ export default function OpsOverview({
                     ? (cluster.error || 'No live summary')
                     : `ready ${cluster.running ?? 0} · not ready ${cluster.notReady ?? 0} · failed ${cluster.failed ?? 0} · restarts ${cluster.restarts ?? 0}`}
                 </div>
+                {cluster.total != null ? (
+                  <div className="mt-1.5 space-y-1">
+                    {cluster.services == null ? null : (
+                      <>
+                    <div className={`text-[11px] font-bold ${muted}`}>warning {cluster.warningServices ?? 0} · critical {cluster.criticalServices ?? 0}</div>
+                    {(cluster.services || []).length === 0 ? <div className={`text-[11px] ${muted}`}>No warning or critical service</div> : (cluster.services || []).map((service) => (
+                      <div key={`${service.kind || ''}-${service.name}`} className={`truncate text-[11px] font-semibold ${service.state === 'critical' ? (dark ? 'text-rose-200' : 'text-rose-700') : (dark ? 'text-amber-200' : 'text-amber-800')}`} title={`${service.kind || 'Service'} ${service.name}`}>
+                        {service.name} · {service.reason} · {service.ready ?? 0}/{service.desired ?? 0}
+                      </div>
+                    ))}
+                      </>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>
         ) : <div className={`text-xs ${muted}`}>{ocp?.error || 'UDP project summary is not loaded yet.'}</div>}
       </section>
-      </div>
-
-      <div className="mt-3">
-        <Suspense fallback={<div className={`h-40 animate-pulse rounded-xl border ${panel}`} />}>
-          <OpsOcpBoard data={ocp} dark={dark} muted={muted} panel={panel} namespace={ocpNamespace} onNamespace={setOcpNamespace} />
-        </Suspense>
       </div>
 
       <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2 xl:grid-cols-4">
