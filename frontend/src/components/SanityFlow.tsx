@@ -40,7 +40,13 @@ function actionRank(name: string) {
   return index === -1 ? ACTION_ORDER.length : index;
 }
 
-const FLOW_ROW = 'md:grid-cols-[minmax(0,1.15fr)_88px_minmax(180px,1fr)_72px]';
+const FLOW_ROW = 'md:grid-cols-[minmax(0,1.05fr)_76px_minmax(150px,1fr)_64px_minmax(150px,0.9fr)]';
+
+const PROFILE_PARTS = [
+  { key: 'profileActive' as const, label: 'Profile active', color: '#4F46E5' },
+  { key: 'profileClose' as const, label: 'Profile close', color: '#7C3AED' },
+  { key: 'ptpBulk' as const, label: 'PTP bulk', color: '#0284C7' },
+];
 
 const BAND_BADGE = {
   healthy: 'border-emerald-200 bg-emerald-50 text-emerald-700',
@@ -58,6 +64,41 @@ function checkName(row: FlowRow) {
   const action = (row.action || 'Order').toUpperCase();
   const name = (row.lobName || row.lob || 'LOB').toUpperCase();
   return `${action} - ${name}`;
+}
+
+function checkDetail(row: FlowRow) {
+  const lob = (row.lob || '').toUpperCase();
+  const name = (row.lobName || '').toUpperCase();
+  if (lob && name && lob !== name) return lob;
+  return '';
+}
+
+function ProfileCapsule({ row }: { row: FlowRow }) {
+  const parts = PROFILE_PARTS.map((part) => ({ ...part, value: Math.max(0, Number(row[part.key]) || 0) }));
+  const total = parts.reduce((sum, part) => sum + part.value, 0);
+  const title = parts.map((part) => `${part.label} ${formatCount(part.value)}`).join(' · ');
+  return (
+    <div className="min-w-0" title={title}>
+      <div className="flex h-5 w-full overflow-hidden rounded-full bg-slate-200">
+        {total === 0 ? (
+          <div className="flex flex-1 items-center justify-center text-[13px] font-bold text-slate-500">0</div>
+        ) : parts.filter((part) => part.value > 0).map((part, index) => (
+          <div
+            key={part.key}
+            className="flex items-center justify-center text-[13px] font-bold leading-none text-white"
+            style={{ flex: `${part.value} 1 0%`, minWidth: 6, background: part.color, borderLeft: index > 0 ? '2px solid #FFFFFF' : undefined }}
+          >
+            {part.value / total >= 0.14 ? formatCount(part.value) : ''}
+          </div>
+        ))}
+      </div>
+      <div className="mt-0.5 flex flex-wrap gap-x-2 text-[10.5px] font-semibold leading-none">
+        {parts.map((part) => (
+          <span key={part.key} style={{ color: part.color }}>{part.label} {formatCount(part.value)}</span>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function titleAction(name: string) {
@@ -199,11 +240,20 @@ export default function SanityFlow() {
       {groups.length === 0 ? <div className="px-4 pb-4 text-xs text-slate-500">{loading && !error ? 'Reading the window…' : error ? '' : 'No rows in this START_DATE window.'}</div> : (
         <div className="border-t border-slate-100">
           <StatusLegend />
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-slate-100 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            {PROFILE_PARTS.map((part) => (
+              <span key={part.key} className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-5 rounded-full" style={{ background: part.color }} />
+                {part.label}
+              </span>
+            ))}
+          </div>
           <div className={`hidden ${FLOW_ROW} gap-2 border-b border-slate-100 px-4 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 md:grid`}>
             <div>Check</div>
             <div>Severity</div>
             <div>Health distribution</div>
             <div className="text-right">Total</div>
+            <div>Profiles</div>
           </div>
           {groups.map((group) => (
             <section key={group.action}>
@@ -215,11 +265,15 @@ export default function SanityFlow() {
                 const band = bandOf(row);
                 const label = band === 'critical' ? 'Critical' : band === 'warning' ? 'Warning' : 'Healthy';
                 return (
-                  <div key={`${row.action}-${row.lob}-${row.lobName}`} className={`grid w-full grid-cols-1 items-center gap-1 border-b border-slate-100 px-3 py-1 last:border-b-0 hover:bg-slate-50 ${FLOW_ROW} md:gap-2`}>
-                    <div className="min-w-0 truncate text-[15px] font-bold text-slate-900">{checkName(row)}</div>
+                  <div key={`${row.action}-${row.lob}-${row.lobName}`} className={`grid w-full grid-cols-1 items-center gap-1 border-b border-slate-100 px-3 py-1.5 last:border-b-0 hover:bg-slate-50 ${FLOW_ROW} md:gap-2`}>
+                    <div className="min-w-0">
+                      <div className="truncate text-[15px] font-bold text-slate-900">{checkName(row)}</div>
+                      {checkDetail(row) ? <div className="truncate text-[11px] font-semibold text-slate-500">{checkDetail(row)}</div> : null}
+                    </div>
                     <span className={`w-fit rounded-full border px-2 py-0.5 text-[11px] font-bold ${BAND_BADGE[band]}`}>{label}</span>
                     <StatusSegmentBar data={segments} blink={false} onOpen={() => undefined} />
                     <div className="text-[13px] font-bold text-slate-800 md:text-right">{formatCount(segments.total)}</div>
+                    <ProfileCapsule row={row} />
                   </div>
                 );
               })}

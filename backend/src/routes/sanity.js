@@ -30,6 +30,25 @@ const FLOW_PAIRS = [
   { lob: 'MOBILITY', lobId: 4, action: 'RESUMPTION' },
 ];
 
+function viewSql(windowSql) {
+  return `
+SELECT
+    LOB,
+    ACTION_NAME,
+    LOB_NAME,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'COMPLETED' THEN 1 END) AS COMPLETED,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'SOFT SUCCESS' THEN 1 END) AS SOFT_SUCCESS,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'FAILED' THEN 1 END) AS FAILED,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'INITIATED' THEN 1 END) AS INITIATED,
+    SUM(NVL(PROFILE_ACTIVE, 0)) AS PROFILE_ACTIVE,
+    SUM(NVL(PROFILE_CLOSE, 0)) AS PROFILE_CLOSE,
+    SUM(NVL(PTP_BULK, 0)) AS PTP_BULK
+FROM ALL_LOB_UNBARRING_RESUMPTION
+WHERE ${windowSql.replace(/a\.START_DATE/g, 'START_DATE')}
+GROUP BY LOB, ACTION_NAME, LOB_NAME
+ORDER BY LOB, ACTION_NAME, LOB_NAME`;
+}
+
 function pairSql(pair, windowSql) {
   return `
 SELECT
@@ -92,6 +111,12 @@ router.get('/lob-flow', async (req, res) => {
   }
   const conn = db.prepare('SELECT * FROM db_connections WHERE is_active = 1 LIMIT 1').get();
   if (!conn) return res.status(400).json({ error: 'No active DB connection configured', rows: [] });
+  try {
+    const viewed = await runQuery(conn, viewSql(windowSql), {}, { maxRows: 500, callTimeout: 20000 });
+    return res.json({ fromMinutes: fromMins, toMinutes: toMins, rows: (viewed || []).map(lobFlowRow) });
+  } catch (viewErr) {
+    console.warn('[sanity] ALL_LOB_UNBARRING_RESUMPTION:', oracleText(viewErr));
+  }
   const settled = await Promise.allSettled(FLOW_PAIRS.map((pair) => (
     runQuery(conn, pairSql(pair, windowSql), {}, { maxRows: 5, callTimeout: 15000 })
       .then((rows) => lobFlowRow(Object.assign({ LOB: pair.lob, ACTION_NAME: pair.action, LOB_NAME: pair.lob }, (rows && rows[0]) || {})))
