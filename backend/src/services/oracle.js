@@ -66,7 +66,7 @@ const poolKeyById = new Map();
 let oracleActive = 0;
 const oracleWaiters = [];
 const ORACLE_SLOTS = 16;
-const BACKGROUND_SLOTS = 12;
+const BACKGROUND_SLOTS = 6;
 
 function takeOracleSlot(interactive) {
   const limit = interactive ? ORACLE_SLOTS : BACKGROUND_SLOTS;
@@ -105,6 +105,7 @@ function cappedSelect(sql, limit) {
   const rows = Math.trunc(Number(limit));
   if (!Number.isInteger(rows) || rows < 1) return text;
   if (!/^select\b/i.test(text)) return text;
+  if (/\bgroup\s+by\b/i.test(text)) return text;
   if (/\brownum\b/i.test(text) || /\bfetch\s+first\b/i.test(text)) return text;
   return `SELECT * FROM (\n${text}\n) WHERE ROWNUM <= ${rows}`;
 }
@@ -237,7 +238,7 @@ async function runQuery(conn, sql, binds = {}, options = {}) {
   );
 }
 
-async function runQueryCapped(conn, sql, binds = {}, maxRows = 20000) {
+async function runQueryCapped(conn, sql, binds = {}, maxRows = 20000, options = {}) {
   const limit = Math.min(Math.max(Number(maxRows) || 20000, 1), 20000);
   return withConnection(conn, async (c) => {
     const result = await c.execute(sql, binds || {}, { resultSet: true });
@@ -258,7 +259,7 @@ async function runQueryCapped(conn, sql, binds = {}, maxRows = 20000) {
       if (rs) await rs.close();
     }
     return { rows: stampRows(rows), truncated };
-  });
+  }, options);
 }
 
 async function runStatement(conn, sql, binds = {}, options = {}) {

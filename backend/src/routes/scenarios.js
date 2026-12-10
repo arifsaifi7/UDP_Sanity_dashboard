@@ -63,7 +63,7 @@ const resultCache = new Map();
 const refreshInflight = new Map();
 const chartQueue = [];
 let chartActive = 0;
-const CHART_SLOTS = 16;
+const CHART_SLOTS = 4;
 const cacheFile = path.join(__dirname, '..', '..', 'data', 'scenario-cache.json');
 let cacheTimer = null;
 const detailCache = new Map();
@@ -280,7 +280,6 @@ function pumpCharts() {
         };
         resultCache.set(task.key, { at: Date.now(), payload });
         persistResultCache();
-        enqueueDetail(task.scenario, task.conn);
         if (task.pageUrl) {
           maybeNotifyEmail(task.scenario, rows, task.pageUrl).catch((mailErr) => {
             console.error('[email]', mailErr.message || mailErr);

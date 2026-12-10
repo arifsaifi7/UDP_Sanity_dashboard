@@ -69,6 +69,30 @@ interface DetailResult {
   connectionName?: string;
 }
 
+function pendencyCacheKey(id: string) {
+  return `udp_pendency_${id}`;
+}
+
+function readPendencyCache(id: string): QueryResult | null {
+  try {
+    const raw = sessionStorage.getItem(pendencyCacheKey(id));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as QueryResult;
+    if (!parsed || parsed.reportId !== id || !Array.isArray(parsed.rows)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePendencyCache(result: QueryResult) {
+  try {
+    sessionStorage.setItem(pendencyCacheKey(result.reportId), JSON.stringify(result));
+  } catch {
+    /* the browser can refuse a full store */
+  }
+}
+
 function isCountColumn(name: string) {
   const text = String(name || '').trim();
   return /^(cnt|count|count\(\*\))$/i.test(text) || /^count\s*\(/i.test(text);
@@ -567,6 +591,7 @@ export default function UdpPendency() {
   const [savingViews, setSavingViews] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const detailValueRef = useRef<unknown>(undefined);
+  const resultRef = useRef<QueryResult | null>(null);
   const [detail, setDetail] = useState<DetailResult | null>(null);
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
@@ -594,9 +619,16 @@ export default function UdpPendency() {
 
   const loadRows = async (id: string, silent = false) => {
     if (!id) {
+      resultRef.current = null;
       setResult(null);
       setLoading(false);
       return;
+    }
+    const cached = readPendencyCache(id);
+    if (cached) {
+      resultRef.current = cached;
+      setResult(cached);
+      setError('');
     }
     if (!silent) setLoading(true);
     if (!silent) {
@@ -607,12 +639,21 @@ export default function UdpPendency() {
       detailValueRef.current = undefined;
     }
     try {
-      const response = await api.post<QueryResult>('/pendency/query', { reportId: id }, { timeout: 40000 });
+      const response = await api.post<QueryResult>('/pendency/query', { reportId: id }, { timeout: 50000 });
+      resultRef.current = response.data;
       setResult(response.data);
+      writePendencyCache(response.data);
       setError('');
     } catch (err: any) {
-      setResult(null);
-      setError(err?.response?.data?.error || err.message || 'Could not read pendency');
+      const message = err?.response?.data?.error || err.message || 'Could not read pendency';
+      if (resultRef.current && resultRef.current.reportId === id) {
+        setError('');
+        if (!silent) toast.error(message);
+      } else {
+        resultRef.current = null;
+        setResult(null);
+        setError(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -871,9 +912,11 @@ export default function UdpPendency() {
           <h1 className="text-2xl font-bold text-slate-800 leading-tight">UDP Pendency</h1>
           <div className="text-xs text-slate-500 mt-1">
             {result?.connectionName ? `${result.connectionName} · ` : ''}
-            {result?.fetchedAt
-              ? `Updated ${new Date(result.fetchedAt).toLocaleString()}. `
-              : 'Grouped counts from the active database. '}
+            {loading && result
+              ? 'Refreshing the counts. '
+              : result?.fetchedAt
+                ? `Updated ${new Date(result.fetchedAt).toLocaleString()}. `
+                : 'Grouped counts from the active database. '}
             {filtering
               ? `${visibleRows.length} of ${(result?.rows || []).length} rows. `
               : `${(result?.rows || []).length ? `${(result?.rows || []).length} rows. ` : ''}`}

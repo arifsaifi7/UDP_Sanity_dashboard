@@ -8,6 +8,14 @@ const pendency = require('../services/pendency');
 const router = express.Router();
 router.use(authRequired);
 
+const summaryCache = new Map();
+const summaryFlight = new Map();
+const SUMMARY_TTL_MS = 30000;
+
+function summaryKey(conn, reportId, sql) {
+  return `${conn.id || conn.name}\n${reportId}\n${sql}`;
+}
+
 function activeConnection() {
   return db.prepare('SELECT * FROM db_connections WHERE is_active = 1 LIMIT 1').get();
 }
@@ -47,13 +55,13 @@ async function columnsFor(conn, owner, name, dblink, depth = 0) {
           conn,
           `SELECT column_name FROM ${dict} WHERE table_name = :table_name AND owner = :owner ORDER BY column_id`,
           { table_name: tableName, owner: String(owner).toUpperCase() },
-          { maxRows: 300 }
+          { maxRows: 300, interactive: true, callTimeout: 12000 }
         )
       : await runQuery(
           conn,
           `SELECT column_name FROM ${dict} WHERE table_name = :table_name AND owner = USER ORDER BY column_id`,
           { table_name: tableName },
-          { maxRows: 300 }
+          { maxRows: 300, interactive: true, callTimeout: 12000 }
         );
     const direct = owned.map(columnName).filter((item) => /^[A-Za-z][A-Za-z0-9_$#]*$/.test(item));
     if (direct.length) return direct;
@@ -65,7 +73,7 @@ async function columnsFor(conn, owner, name, dblink, depth = 0) {
          FROM ${dictName('all_synonyms', dblink)}
          WHERE synonym_name = :synonym_name AND owner IN (USER, 'PUBLIC')`,
         { synonym_name: tableName },
-        { maxRows: 10 }
+        { maxRows: 10, interactive: true, callTimeout: 12000 }
       );
       const synonym = synonyms.sort((a, b) => {
         const rank = (row) => (String(ownerName(row)).toUpperCase() === 'PUBLIC' ? 1 : 0);
@@ -83,7 +91,7 @@ async function columnsFor(conn, owner, name, dblink, depth = 0) {
       conn,
       `SELECT owner, column_name FROM ${dict} WHERE table_name = :table_name ORDER BY owner, column_id`,
       { table_name: tableName },
-      { maxRows: 300 }
+      { maxRows: 300, interactive: true, callTimeout: 12000 }
     );
     const firstOwner = ownerName(anyOwner[0]);
     return anyOwner
@@ -127,15 +135,32 @@ router.post('/query', async (req, res) => {
     const sql = pendency.assertReadQuery(report.sql);
     const conn = activeConnection();
     if (!conn) return res.status(400).json({ error: 'Select a database first' });
-    const rows = await runQuery(conn, sql, {}, { maxRows: 500 });
-    const columns = rows[0] ? Object.keys(rows[0]) : [];
-    res.json({
-      reportId: report.id,
-      columns,
-      rows,
-      fetchedAt: new Date().toISOString(),
-      connectionName: conn.name,
-    });
+    const key = summaryKey(conn, report.id, sql);
+    const hit = summaryCache.get(key);
+    if (hit && Date.now() - hit.at < SUMMARY_TTL_MS) {
+      return res.json({ ...hit.payload, cached: true });
+    }
+    let job = summaryFlight.get(key);
+    if (!job) {
+      job = runQuery(conn, sql, {}, { maxRows: 500, callTimeout: 35000, interactive: true })
+        .then((rows) => {
+          const columns = rows[0] ? Object.keys(rows[0]) : [];
+          const payload = {
+            reportId: report.id,
+            columns,
+            rows,
+            fetchedAt: new Date().toISOString(),
+            connectionName: conn.name,
+          };
+          summaryCache.set(key, { at: Date.now(), payload });
+          return payload;
+        })
+        .finally(() => {
+          summaryFlight.delete(key);
+        });
+      summaryFlight.set(key, job);
+    }
+    res.json(await job);
   } catch (err) {
     sendError(res, err);
   }
@@ -162,7 +187,10 @@ router.post('/detail', async (req, res) => {
     let rows;
     let truncated;
     try {
-      ({ rows, truncated } = await runQueryCapped(conn, sql, built.binds, limit));
+      ({ rows, truncated } = await runQueryCapped(conn, sql, built.binds, limit, {
+        interactive: true,
+        callTimeout: 45000,
+      }));
     } catch (err) {
       console.error('[pendency] detail query failed:', sql);
       if (err && /ORA-00942/.test(String(err.message || ''))) {
