@@ -921,10 +921,11 @@ export default function CategoryVisibility({
                   </div>
                 ) : null}
                 {section.items.map((scenario) => {
-                  const band = gradeScenario(scenario);
+                  const segments = statusSegments(scenario);
+                  const failed = segments?.parts.find((part) => part.key === 'failed')?.value || 0;
+                  const band: HealthBand = failed > 0 ? 'critical' : gradeScenario(scenario);
                   const split = splitOf(scenario);
                   const slices = graphSlices(scenario);
-                  const segments = statusSegments(scenario);
                   const detail = (scenario.description || '').trim() || [scenario.status_row, scenario.lob].filter(Boolean).join(' · ');
                   const note = live[scenario.id]?.error || (pendingIds.includes(scenario.id) ? 'Fetching the latest result' : '');
                   const decision = healDecision(scenario, band);
