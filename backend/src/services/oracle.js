@@ -17,6 +17,7 @@ tryInitClient();
 
 oracledb.outFormat = oracledb.OUT_FORMAT_OBJECT;
 oracledb.fetchAsString = [oracledb.CLOB];
+oracledb.fetchArraySize = 500;
 
 const IST = 'Asia/Kolkata';
 
@@ -65,14 +66,17 @@ const poolKeyById = new Map();
 let oracleActive = 0;
 const oracleWaiters = [];
 const ORACLE_SLOTS = 16;
+const BACKGROUND_SLOTS = 12;
 
-function takeOracleSlot() {
-  if (oracleActive < ORACLE_SLOTS) {
+function takeOracleSlot(interactive) {
+  const limit = interactive ? ORACLE_SLOTS : BACKGROUND_SLOTS;
+  if (oracleActive < limit) {
     oracleActive += 1;
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
     const waiter = {
+      interactive: !!interactive,
       resolve: () => {
         clearTimeout(waiter.timer);
         resolve();
@@ -83,15 +87,26 @@ function takeOracleSlot() {
       const index = oracleWaiters.indexOf(waiter);
       if (index >= 0) oracleWaiters.splice(index, 1);
       reject(new Error('Oracle is busy. The chart will retry.'));
-    }, 70000);
-    oracleWaiters.push(waiter);
+    }, interactive ? 20000 : 25000);
+    if (interactive) oracleWaiters.unshift(waiter);
+    else oracleWaiters.push(waiter);
   });
 }
 
 function releaseOracleSlot() {
-  const next = oracleWaiters.shift();
+  const index = oracleWaiters.findIndex((waiter) => waiter.interactive);
+  const next = index >= 0 ? oracleWaiters.splice(index, 1)[0] : oracleWaiters.shift();
   if (next) next.resolve();
   else oracleActive = Math.max(0, oracleActive - 1);
+}
+
+function cappedSelect(sql, limit) {
+  const text = String(sql || '').trim().replace(/;+\s*$/, '');
+  const rows = Math.trunc(Number(limit));
+  if (!Number.isInteger(rows) || rows < 1) return text;
+  if (!/^select\b/i.test(text)) return text;
+  if (/\brownum\b/i.test(text) || /\bfetch\s+first\b/i.test(text)) return text;
+  return `SELECT * FROM (\n${text}\n) WHERE ROWNUM <= ${rows}`;
 }
 
 function brokenConnection(err) {
@@ -137,8 +152,8 @@ function getPool(conn) {
 }
 
 async function withConnection(conn, fn, options = {}) {
-  const callTimeout = options.callTimeout == null ? 60000 : Number(options.callTimeout);
-  await takeOracleSlot();
+  const callTimeout = options.callTimeout == null ? 20000 : Number(options.callTimeout);
+  await takeOracleSlot(!!options.interactive);
   let connection;
   let timer;
   let broken = false;
@@ -210,11 +225,12 @@ async function testConnection(conn) {
 }
 
 async function runQuery(conn, sql, binds = {}, options = {}) {
-  const maxRows = Number(options.maxRows) > 0 ? Number(options.maxRows) : 5000;
+  const maxRows = Number(options.maxRows) > 0 ? Number(options.maxRows) : 500;
+  const text = options.fastRows ? cappedSelect(sql, maxRows) : sql;
   return withConnection(
     conn,
     async (c) => {
-      const result = await c.execute(sql, binds, { maxRows });
+      const result = await c.execute(text, binds, { maxRows, fetchArraySize: Math.min(Math.max(maxRows, 1), 500) });
       return stampRows(result.rows || []);
     },
     options

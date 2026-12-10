@@ -158,16 +158,18 @@ function pumpDetails() {
     const task = detailQueue.shift();
     detailActive += 1;
     detailRunning.add(task.key);
-    runQuery(task.conn, String(task.scenario.detail_query || ''), {}, { maxRows: 1000, callTimeout: 0 })
+    runQuery(task.conn, String(task.scenario.detail_query || ''), {}, { maxRows: 400, callTimeout: 15000, fastRows: true })
       .then((rows) => {
+        const kept = rows.slice(0, 400);
         detailCache.set(task.key, {
           at: Date.now(),
           payload: {
             ok: true,
             scenarioId: task.scenario.id,
             connectionName: task.conn.name,
-            rows: rows.slice(0, 1000),
-            total: rows.length,
+            rows: kept,
+            total: kept.length,
+            limited: rows.length >= 400,
             fetchedAt: new Date().toISOString(),
           },
         });
@@ -221,7 +223,14 @@ function pumpCharts() {
     const started = Date.now();
     const current = refreshInflight.get(task.key);
     if (current) current.started = started;
-    runQuery(task.conn, task.scenario.query, {}, { maxRows: 200, callTimeout: 0 })
+    let slotHeld = true;
+    const releaseSlot = () => {
+      if (!slotHeld) return;
+      slotHeld = false;
+      chartActive -= 1;
+      pumpCharts();
+    };
+    runQuery(task.conn, task.scenario.query, {}, { maxRows: 200, callTimeout: 20000, fastRows: true })
       .then(async (rows) => {
         const early = {
           ok: true,
@@ -233,12 +242,13 @@ function pumpCharts() {
           fetchedAt: new Date().toISOString(),
         };
         resultCache.set(task.key, { at: Date.now(), payload: early });
+        releaseSlot();
         let graphRows = [];
         let graphError;
         const graphSql = String(task.scenario.graph_query || '').trim();
         if (graphSql) {
           try {
-            graphRows = await runQuery(task.conn, graphSql, {}, { maxRows: 200, callTimeout: 0 });
+            graphRows = await runQuery(task.conn, graphSql, {}, { maxRows: 200, callTimeout: 15000, fastRows: true });
           } catch (graphErr) {
             graphError = oracleErrorText(graphErr.message || String(graphErr));
           }
@@ -247,7 +257,7 @@ function pumpCharts() {
           const text = String(sql || '').trim();
           if (!text) return { value: null };
           try {
-            const sideRows = await runQuery(task.conn, text, {}, { maxRows: 5, callTimeout: 0 });
+            const sideRows = await runQuery(task.conn, text, {}, { maxRows: 5, callTimeout: 12000 });
             return { value: firstNumber(sideRows) };
           } catch (sideErr) {
             return { value: null, error: oracleErrorText(sideErr.message || String(sideErr)) };
@@ -302,10 +312,9 @@ function pumpCharts() {
         return payload;
       })
       .finally(() => {
-        chartActive -= 1;
+        releaseSlot();
         const latest = refreshInflight.get(task.key);
         if (latest && latest.started === started) refreshInflight.delete(task.key);
-        pumpCharts();
       });
   }
 }
@@ -564,13 +573,15 @@ router.post('/:id/records', async (req, res) => {
   }
 
   try {
-    const rows = await runQuery(conn, sql, {}, { maxRows: 1000 });
+    const rows = await runQuery(conn, sql, {}, { maxRows: 400, callTimeout: 18000, fastRows: true, interactive: true });
+    const kept = rows.slice(0, 400);
     const payload = {
       ok: true,
       scenarioId: scenario.id,
       connectionName: conn.name,
-      rows: rows.slice(0, 1000),
-      total: rows.length,
+      rows: kept,
+      total: kept.length,
+      limited: rows.length >= 400,
       fetchedAt: new Date().toISOString(),
     };
     detailCache.set(key, { at: Date.now(), payload });
