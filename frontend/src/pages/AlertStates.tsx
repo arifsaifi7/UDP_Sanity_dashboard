@@ -9,6 +9,7 @@ import Widget from '../components/Widget';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
 import SanityFlow from '../components/SanityFlow';
 import DbHealth from '../components/DbHealth';
+import OcpHealth from '../components/OcpHealth';
 import ViewTabs from '../components/ViewTabs';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
@@ -16,6 +17,7 @@ import { useAuth } from '../context/AuthContext';
 import { canChange } from '../lib/access';
 
 const DB_HEALTH = 'DB Health';
+const OCP_HEALTH = 'OpenShift OCP Health';
 
 const LOOKUP_SECTIONS = [
   {
@@ -316,10 +318,15 @@ export default function AlertStates() {
     return names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   }, [scenarios, categoryOrder]);
   const sidebarCategories = categories.filter((name) => !isBillFeed(name));
+  const orderedCategories = useMemo(() => {
+    const names = sidebarCategories.slice();
+    names.splice(Math.min(4, names.length), 0, DB_HEALTH, OCP_HEALTH);
+    return names;
+  }, [sidebarCategories]);
 
   useEffect(() => {
     if (!sidebarCategories.length) return;
-    if (category && category !== 'All' && (category === DB_HEALTH || sidebarCategories.includes(category) || isBillFeed(category))) return;
+    if (category && category !== 'All' && (category === DB_HEALTH || category === OCP_HEALTH || sidebarCategories.includes(category) || isBillFeed(category))) return;
     setCategory(sidebarCategories[0]);
   }, [sidebarCategories, category]);
 
@@ -345,7 +352,7 @@ export default function AlertStates() {
 
   useEffect(() => {
     if (!focusCategory || isBillFeed(focusCategory)) return;
-    if ((focusCategory !== DB_HEALTH && !sidebarCategories.includes(focusCategory)) || focusCategory === category) return;
+    if ((focusCategory !== DB_HEALTH && focusCategory !== OCP_HEALTH && !sidebarCategories.includes(focusCategory)) || focusCategory === category) return;
     setCategory(focusCategory);
   }, [focusCategory, sidebarCategories, category]);
 
@@ -411,7 +418,7 @@ export default function AlertStates() {
           </div>
           <ViewTabs />
           <div className="mt-1 text-xs font-semibold text-slate-500">
-            {lookupOpen ? 'Order Lookup' : category === DB_HEALTH ? 'DB Health' : isBillFeed(category) ? 'Bill Feed' : 'Check health and categories'}
+            {lookupOpen ? 'Order Lookup' : category === DB_HEALTH ? 'DB Health' : category === OCP_HEALTH ? 'OpenShift OCP Health' : isBillFeed(category) ? 'Bill Feed' : 'Check health and categories'}
           </div>
         </div>
         <div className="flex-1 flex items-center justify-center gap-2 min-w-0 flex-wrap">
@@ -431,7 +438,7 @@ export default function AlertStates() {
           ))}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {category === DB_HEALTH ? null : (
+          {category === DB_HEALTH || category === OCP_HEALTH ? null : (
           <input
             value={checkQuery}
             onChange={(event) => setCheckQuery(event.target.value)}
@@ -470,8 +477,9 @@ export default function AlertStates() {
           <Filter size={12} /> Categories
         </div>
         <div className="flex flex-col gap-0.5">
-          {sidebarCategories.map((c) => {
-            const members = scenarios.filter((item) => (item.category || 'General') === c);
+          {orderedCategories.map((c) => {
+            const synthetic = c === DB_HEALTH || c === OCP_HEALTH;
+            const members = synthetic ? [] : scenarios.filter((item) => (item.category || 'General') === c);
             const counts = tallyBands(members);
             const band = worstBand(counts);
             const selected = category === c;
@@ -490,7 +498,7 @@ export default function AlertStates() {
                     { replace: true }
                   );
                 }}
-                title={`${counts.critical} critical, ${counts.warning} warning, ${counts.healthy} healthy, ${counts.ungraded} not graded`}
+                title={synthetic ? c : `${counts.critical} critical, ${counts.warning} warning, ${counts.healthy} healthy, ${counts.ungraded} not graded`}
                 className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-[15px] font-bold transition ${
                   selected
                     ? 'border-transparent text-white shadow-sm'
@@ -500,29 +508,13 @@ export default function AlertStates() {
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ background: bandColor(band), boxShadow: selected ? '0 0 0 2px rgba(255,255,255,0.85)' : undefined }}
+                  style={{ background: synthetic ? (c === OCP_HEALTH ? '#f97316' : '#0ea5e9') : bandColor(band), boxShadow: selected ? '0 0 0 2px rgba(255,255,255,0.85)' : undefined }}
                 />
                 <span className="min-w-0 flex-1 truncate">{c}</span>
-                <span className={`shrink-0 text-[11px] ${selected ? 'text-white/80' : 'text-slate-400'}`}>{members.length}</span>
+                {synthetic ? null : <span className={`shrink-0 text-[11px] ${selected ? 'text-white/80' : 'text-slate-400'}`}>{members.length}</span>}
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => {
-              setLookupOpen(false);
-              setCategory(DB_HEALTH);
-            }}
-            className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-[15px] font-bold transition ${
-              category === DB_HEALTH
-                ? 'border-transparent text-white shadow-sm'
-                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-            }`}
-            style={category === DB_HEALTH ? { background: 'var(--brand-primary)', borderColor: 'var(--brand-primary)' } : undefined}
-          >
-            <span className="h-2 w-2 shrink-0 rounded-full bg-sky-500" />
-            <span className="min-w-0 flex-1 truncate">DB Health</span>
-          </button>
         </div>
         <div className="mt-auto pt-4">
           <button
@@ -550,7 +542,7 @@ export default function AlertStates() {
       </aside>
 
       <section ref={scrollRef} style={{ overflowAnchor: 'none' }} className={`flex-1 min-w-0 min-h-0 pr-1 ${lookupOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto pretty-scroll'}`}>
-        {!active && category !== DB_HEALTH && (
+        {!active && category !== DB_HEALTH && category !== OCP_HEALTH && (
           <div className="card p-4 mb-4 flex shrink-0 items-center gap-3">
             <Database className="text-amber-500" />
             <div className="text-sm">
@@ -571,6 +563,8 @@ export default function AlertStates() {
 
         {category === DB_HEALTH && !lookupOpen ? (
           <DbHealth refreshKey={dbRefresh} />
+        ) : category === OCP_HEALTH && !lookupOpen ? (
+          <OcpHealth refreshKey={dbRefresh} />
         ) : lookupOpen ? (
           <div className="flex flex-1 min-h-0 flex-col gap-3 animate-floatUp">
             <div className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
