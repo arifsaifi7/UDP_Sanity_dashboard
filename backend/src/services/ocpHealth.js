@@ -3,6 +3,7 @@ const http = require('http');
 const https = require('https');
 const path = require('path');
 const { db } = require('../db/store');
+const ocpSession = require('./ocpSession');
 
 const TTL_MS = 60000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -401,7 +402,7 @@ async function serviceAttention(api, headers, namespace, pods, metrics) {
   };
 }
 
-function emptyCluster(cluster, error) {
+function emptyCluster(cluster, error, needsLogin) {
   return {
     id: cluster.id,
     label: cluster.label,
@@ -426,6 +427,7 @@ function emptyCluster(cluster, error) {
     criticalServices: 0,
     services: [],
     error,
+    needsLogin: !!needsLogin,
   };
 }
 
@@ -439,9 +441,9 @@ async function storagePct(api, headers) {
 }
 
 async function readCluster(cluster, namespace) {
-  const token = String(process.env[cluster.tokenEnv] || '').trim();
+  const token = ocpSession.tokenFor(cluster);
   const api = String(process.env[cluster.apiEnv] || cluster.api).trim().replace(/\/+$/, '');
-  if (!token) return emptyCluster(cluster, 'No token is configured for this cluster');
+  if (!token) return emptyCluster(cluster, 'Sign in with the Airtel password to read this cluster', true);
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
   const podPath = namespace === 'all'
     ? '/api/v1/pods'
@@ -510,10 +512,14 @@ async function readCluster(cluster, namespace) {
     };
   } catch (err) {
     const status = err && err.status;
-    const message = status === 401 || status === 403
-      ? `Cluster token expired or cannot list pods in ${namespace}`
-      : (err && err.message) || 'Could not read this cluster';
-    return emptyCluster(cluster, message);
+    if (status === 401 || status === 403) {
+      ocpSession.noteRejected(cluster.id, token);
+      const message = status === 401
+        ? 'The cluster token expired. Sign in with the Airtel password.'
+        : `This sign-in cannot list pods in ${namespace}. Sign in with an Airtel user that can.`;
+      return emptyCluster(cluster, message, true);
+    }
+    return emptyCluster(cluster, (err && err.message) || 'Could not read this cluster');
   }
 }
 
@@ -596,7 +602,7 @@ function recordTrend(namespace, clusters) {
 
 async function listNamespaces() {
   for (const cluster of CLUSTERS) {
-    const token = String(process.env[cluster.tokenEnv] || '').trim();
+    const token = ocpSession.tokenFor(cluster);
     if (!token) continue;
     const api = String(process.env[cluster.apiEnv] || cluster.api).trim().replace(/\/+$/, '');
     try {
@@ -629,7 +635,7 @@ async function fromClusters(namespace) {
     namespaces,
     restartThreshold: RESTART_THRESHOLD,
     clusters,
-    overall: overallOf(clusters),
+    overall: clusters.some((row) => row.total != null) ? overallOf(clusters) : null,
     trend: recordTrend(namespace, clusters),
     error: '',
   };
@@ -639,10 +645,10 @@ async function fromPortal(namespace) {
   const base = portalBase();
   const token = String(process.env.UDP_HEALTH_TOKEN || '').trim();
   if (!base) {
-    return { error: 'No OpenShift portal link is saved, and OCP_TOKEN_N1 / OCP_TOKEN_N2 are not set', clusters: [], overall: null, namespaces: [namespace], namespace };
+    return { error: '', needsLogin: true, clusters: [], overall: null, namespaces: [namespace], namespace };
   }
   if (!token) {
-    return { error: 'Set OCP_TOKEN_N1 and OCP_TOKEN_N2 on this server', clusters: [], overall: null, namespaces: [namespace], namespace };
+    return { error: '', needsLogin: true, clusters: [], overall: null, namespaces: [namespace], namespace };
   }
   try {
     const data = await getJson(
@@ -651,31 +657,47 @@ async function fromPortal(namespace) {
       process.env.OCP_SANITY_TLS !== '1'
     );
     if (!Array.isArray(data.clusters)) {
-      return { error: 'OpenShift portal did not return a cluster summary', clusters: [], overall: null, namespaces: [namespace], namespace };
+      return { error: 'OpenShift portal did not return a cluster summary', needsLogin: true, clusters: [], overall: null, namespaces: [namespace], namespace };
     }
     return { ...data, namespace, error: data.error || '' };
   } catch (err) {
     const status = err && err.status;
     if (status === 404) {
-      return { error: 'The OCP portal has no /api/cluster-health yet. Set OCP_TOKEN_N1 and OCP_TOKEN_N2 on this server instead.', clusters: [], overall: null, namespaces: [namespace], namespace };
+      return { error: 'The OCP portal has no cluster summary. Sign in with the Airtel password.', needsLogin: true, clusters: [], overall: null, namespaces: [namespace], namespace };
     }
-    return { error: (err && err.message) || 'Could not read the OpenShift portal', clusters: [], overall: null, namespaces: [namespace], namespace };
+    return { error: (err && err.message) || 'Could not read the OpenShift portal', needsLogin: true, clusters: [], overall: null, namespaces: [namespace], namespace };
   }
 }
 
-function tokensConfigured() {
-  return CLUSTERS.some((cluster) => String(process.env[cluster.tokenEnv] || '').trim());
+function decorate(payload) {
+  const clusters = payload.clusters || [];
+  return {
+    ...payload,
+    needsLogin: !!(payload.needsLogin || clusters.some((row) => row.needsLogin)),
+    loginUser: ocpSession.savedUser(),
+  };
 }
 
 async function clusterSummary(namespace) {
   const key = cleanNamespace(namespace);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.data;
-  const payload = tokensConfigured() ? await fromClusters(key) : await fromPortal(key);
-  if (payload.clusters && payload.clusters.some((row) => row.total != null)) {
-    cache.set(key, { at: Date.now(), data: payload });
+  if (hit && Date.now() - hit.at < TTL_MS) return decorate(hit.data);
+  const haveToken = CLUSTERS.some((cluster) => ocpSession.tokenFor(cluster));
+  const portalReady = !!(portalBase() && String(process.env.UDP_HEALTH_TOKEN || '').trim());
+  const payload = haveToken || !portalReady || ocpSession.signInRequired(CLUSTERS)
+    ? await fromClusters(key)
+    : await fromPortal(key);
+  const ready = decorate(payload);
+  if (ready.clusters && ready.clusters.some((row) => row.total != null)) {
+    cache.set(key, { at: Date.now(), data: ready });
   }
-  return payload;
+  return ready;
 }
 
-module.exports = { clusterSummary };
+async function login(username, password) {
+  const result = await ocpSession.login(CLUSTERS, username, password);
+  cache.clear();
+  return result;
+}
+
+module.exports = { clusterSummary, login };

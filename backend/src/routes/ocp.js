@@ -18,4 +18,13 @@ router.get('/health', async (req, res) => {
   }
 });
 
+router.post('/login', async (req, res) => {
+  try {
+    const body = req.body || {};
+    res.json(await ocpHealth.login(body.username, body.password));
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Airtel sign-in failed' });
+  }
+});
+
 module.exports = router;

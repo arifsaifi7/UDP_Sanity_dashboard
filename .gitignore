@@ -10,6 +10,8 @@ backend/data/teams-proxy
 backend/data/teams-alert-state.json
 backend/data/teams-alert-state.json.tmp
 backend/data/ocp-health-trend.json
+backend/data/ocp-session.json
+backend/data/ocp-session.json.tmp
 *.tar.gz
 *.tar.xz
 **/__pycache__/

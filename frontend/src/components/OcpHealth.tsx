@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import api from '../lib/api';
+import { FormEvent, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import api, { requestError } from '../lib/api';
 
 interface PodRow {
   name?: string;
@@ -47,6 +48,8 @@ interface Cluster {
 
 interface OcpPayload {
   error?: string;
+  needsLogin?: boolean;
+  loginUser?: string;
   fetchedAt?: string;
   namespace?: string;
   restartThreshold?: number;
@@ -102,23 +105,60 @@ function warnTone(value?: number | null) {
 
 export default function OcpHealth({ refreshKey }: { refreshKey: number }) {
   const [data, setData] = useState<OcpPayload | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [userEdited, setUserEdited] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loginError, setLoginError] = useState('');
+
+  const load = () => api.get<OcpPayload>('/ocp/health', { params: { namespace: 'udp' } }).then((response) => {
+    setData(response.data || null);
+  }).catch((error: any) => {
+    setData({ error: error?.response?.data?.error || 'OpenShift health is unavailable', clusters: [] });
+  });
 
   useEffect(() => {
     let stop = false;
-    const load = () => {
+    const run = () => {
       api.get<OcpPayload>('/ocp/health', { params: { namespace: 'udp' } }).then((response) => {
         if (!stop) setData(response.data || null);
       }).catch((error: any) => {
         if (!stop) setData({ error: error?.response?.data?.error || 'OpenShift health is unavailable', clusters: [] });
       });
     };
-    load();
-    const timer = window.setInterval(load, 60000);
+    run();
+    const timer = window.setInterval(run, 60000);
     return () => {
       stop = true;
       window.clearInterval(timer);
     };
   }, [refreshKey]);
+
+  useEffect(() => {
+    if (!userEdited && data?.loginUser) setUsername(data.loginUser);
+  }, [data?.loginUser, userEdited]);
+
+  const signIn = async (event: FormEvent) => {
+    event.preventDefault();
+    const submitted = password;
+    setPassword('');
+    setBusy(true);
+    setLoginError('');
+    try {
+      const response = await api.post<{ clusters?: Array<{ id: string; ok: boolean; error?: string }> }>(
+        '/ocp/login',
+        { username: username.trim(), password: submitted },
+        { timeout: 70000 }
+      );
+      const failed = (response.data?.clusters || []).filter((row) => !row.ok);
+      if (failed.length) setLoginError(failed.map((row) => row.error || `${row.id} was not signed in`).join(' '));
+      await load();
+    } catch (err) {
+      setLoginError(requestError(err, 'Airtel sign-in failed'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const overall = data?.overall;
   const clusters = data?.clusters || [];
@@ -133,6 +173,43 @@ export default function OcpHealth({ refreshKey }: { refreshKey: number }) {
           {data?.restartThreshold ? ` · restart warning after ${data.restartThreshold}` : ''}
         </div>
         {data?.error ? <div className="mt-2 text-sm text-rose-700">{data.error}</div> : null}
+        {data?.needsLogin ? (
+          <form className="mt-3 grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-end" onSubmit={signIn} autoComplete="off">
+            <div>
+              <label className="label">Airtel user</label>
+              <input
+                className="input"
+                name="ocp-airtel-user"
+                autoComplete="off"
+                value={username}
+                onChange={(event) => {
+                  setUserEdited(true);
+                  setUsername(event.target.value);
+                }}
+                required
+              />
+            </div>
+            <div>
+              <label className="label">Airtel password</label>
+              <input
+                className="input"
+                name="ocp-airtel-pass"
+                autoComplete="new-password"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+              />
+            </div>
+            <button type="submit" className="btn-primary h-9 px-4" disabled={busy}>
+              {busy ? <span className="inline-flex items-center gap-2"><Loader2 className="animate-spin" size={14} /> Signing in</span> : 'Sign in'}
+            </button>
+            <div className="md:col-span-3 text-xs text-slate-500">
+              The cluster token is missing or has expired. The password is used once to request a token and is not stored.
+              {loginError ? <div className="mt-1 text-sm text-rose-700">{loginError}</div> : null}
+            </div>
+          </form>
+        ) : null}
         <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
           <Tile label="Health" value={pct(overall?.healthPct)} className={tone(overall?.healthPct == null ? null : 100 - overall.healthPct, 15, 30)} />
           <Tile label="Pods" value={overall?.total == null ? '—' : `${count(overall.running)}/${count(overall.total)}`} className="text-slate-900" />
