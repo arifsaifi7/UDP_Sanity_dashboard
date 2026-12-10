@@ -155,6 +155,7 @@ export default function OpsOverview({
   const [solaceError, setSolaceError] = useState('');
   const [links, setLinks] = useState<LinkItem[]>([]);
   const [ocp, setOcp] = useState<OcpHealth | null>(null);
+  const [focusId, setFocusId] = useState('');
 
   const visible = useMemo(() => {
     const needle = checkQuery.trim().toLowerCase();
@@ -321,13 +322,21 @@ export default function OpsOverview({
   const muted = dark ? 'text-slate-300' : 'text-slate-600';
   const panel = dark ? 'border-slate-700 bg-slate-900' : 'border-slate-200 bg-white';
   const field = dark ? 'rounded-lg border border-slate-600 bg-slate-900 px-2 py-1.5 text-xs font-semibold text-slate-100' : 'rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold text-slate-900';
+  const showSummary = (id: string) => {
+    setFocusId(id);
+    window.setTimeout(() => {
+      document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 30);
+    window.setTimeout(() => setFocusId((current) => (current === id ? '' : current)), 1800);
+  };
+  const mark = (id: string) => `scroll-mt-24 rounded-xl ${focusId === id ? 'ring-2 ring-sky-300' : ''}`;
   const badges = [
-    { label: 'Health', value: healthPct == null ? '—' : `${healthPct}%`, title: graded ? `${counts.healthy} healthy of ${graded} graded checks` : 'No graded check yet', className: dark ? 'border-emerald-400 text-emerald-200' : 'border-emerald-600 text-emerald-800' },
-    { label: 'Critical', value: String(counts.critical), title: 'Checks at or past the critical threshold', className: dark ? 'border-rose-400 text-rose-200' : 'border-rose-600 text-rose-700' },
-    { label: 'Warning', value: String(counts.warning), title: 'Checks in the warning band', className: dark ? 'border-amber-400 text-amber-100' : 'border-amber-600 text-amber-800' },
-    { label: 'Open alerts', value: String(openAlerts), title: 'Alerts still queued, sending, or failed', className: dark ? 'border-orange-400 text-orange-100' : 'border-orange-600 text-orange-800' },
-    { label: 'PIP', value: String(pipCount), title: 'Provisioning in progress checks in this filter', className: dark ? 'border-sky-400 text-sky-100' : 'border-sky-700 text-sky-800' },
-    { label: 'Sanity', value: String(sanityFlagged), title: 'SANITY checks that are critical or warning', className: dark ? 'border-violet-400 text-violet-100' : 'border-violet-700 text-violet-800' },
+    { label: 'Health', target: 'ops-overall', value: healthPct == null ? '—' : `${healthPct}%`, title: 'Show overall health', className: dark ? 'border-emerald-400 text-emerald-200' : 'border-emerald-600 text-emerald-800' },
+    { label: 'Critical', target: 'ops-overall', value: String(counts.critical), title: 'Show overall health', className: dark ? 'border-rose-400 text-rose-200' : 'border-rose-600 text-rose-700' },
+    { label: 'Warning', target: 'ops-overall', value: String(counts.warning), title: 'Show overall health', className: dark ? 'border-amber-400 text-amber-100' : 'border-amber-600 text-amber-800' },
+    { label: 'Open alerts', target: 'ops-noc', value: String(openAlerts), title: 'Show the NOC alert summary', className: dark ? 'border-orange-400 text-orange-100' : 'border-orange-600 text-orange-800' },
+    { label: 'PIP', target: 'ops-pip', value: String(pipCount), title: 'Show provisioning in progress', className: dark ? 'border-sky-400 text-sky-100' : 'border-sky-700 text-sky-800' },
+    { label: 'Sanity', target: 'ops-sanity', value: String(sanityFlagged), title: 'Show the SANITY summary', className: dark ? 'border-violet-400 text-violet-100' : 'border-violet-700 text-violet-800' },
   ];
 
   return (
@@ -384,10 +393,10 @@ export default function OpsOverview({
 
       <div className="mb-3 flex flex-wrap gap-2">
         {badges.map((badge) => (
-          <div key={badge.label} title={badge.title} className={`inline-flex items-baseline gap-2 rounded-full border bg-transparent px-3 py-1 ${badge.className}`}>
+          <button key={badge.label} type="button" title={badge.title} className={`inline-flex items-baseline gap-2 rounded-full border bg-transparent px-3 py-1 ${badge.className}`} onClick={() => showSummary(badge.target)}>
             <span className="text-[11px] font-bold uppercase tracking-wide">{badge.label}</span>
             <span className="text-lg font-bold tabular-nums leading-none">{badge.value}</span>
-          </div>
+          </button>
         ))}
       </div>
 
@@ -431,15 +440,14 @@ export default function OpsOverview({
         </article>
       </div>
 
-      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2 xl:grid-cols-4">
-        <Suspense fallback={<div className={`h-64 animate-pulse rounded-xl border md:col-span-2 ${panel}`} />}>
-          <OpsCharts scenarios={visible} alerts={shownAlerts} dark={dark} panel={panel} muted={muted} />
+      <div id="ops-overall" className={`mt-3 w-full md:w-1/2 xl:w-1/4 ${mark('ops-overall')}`}>
+        <Suspense fallback={<div className={`h-64 animate-pulse rounded-xl border ${panel}`} />}>
+          <OpsCharts scenarios={visible} dark={dark} panel={panel} muted={muted} />
         </Suspense>
-        <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
       </div>
 
       <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
-      <div className={`rounded-xl border p-3 ${panel}`}>
+      <div id="ops-noc" className={`rounded-xl border p-3 ${panel} ${mark('ops-noc')}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-sm font-bold">NOC alert summary</div>
@@ -530,9 +538,13 @@ export default function OpsOverview({
           </div>
         )}
       </div>
-      <PipHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
-      <SanityHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} refreshKey={refreshKey} onOpen={openRecords} />
-      <section className={`rounded-xl border p-3 ${panel}`}>
+      <div id="ops-pip" className={mark('ops-pip')}>
+        <PipHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+      </div>
+      <div id="ops-sanity" className={mark('ops-sanity')}>
+        <SanityHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} refreshKey={refreshKey} onOpen={openRecords} />
+      </div>
+      <section id="ops-ocp" className={`rounded-xl border p-3 ${panel} ${mark('ops-ocp')}`}>
         <div className="mb-2 flex items-start justify-between gap-2">
           <div>
             <div className="text-sm font-bold">OpenShift (OCP) summary</div>
@@ -560,6 +572,10 @@ export default function OpsOverview({
           </div>
         ) : <div className={`text-xs ${muted}`}>{ocp?.error || 'UDP project summary is not loaded yet.'}</div>}
       </section>
+      </div>
+
+      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2">
+        <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
       </div>
 
       <OpsDetailTable scenarios={visible} dark={dark} muted={muted} panel={panel} onOpen={openRecords} />
