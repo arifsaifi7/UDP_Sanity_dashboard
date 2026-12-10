@@ -85,6 +85,7 @@ initStore()
     apiRouter.use('/repush', require('./routes/repush'));
     apiRouter.use('/solace', require('./routes/solace'));
     apiRouter.use('/ocp', require('./routes/ocp'));
+    apiRouter.use('/db-health', require('./routes/dbHealth'));
     apiRouter.use('/pendency', require('./routes/pendency'));
     apiRouter.use('/bill-feed', require('./routes/billFeed'));
     apiRouter.use('/order-lookup', require('./routes/orderLookup'));

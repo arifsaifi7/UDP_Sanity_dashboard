@@ -8,11 +8,14 @@ import type { Scenario } from '../lib/types';
 import Widget from '../components/Widget';
 import SanityBoard from '../components/SanityBoard';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
+import DbHealth from '../components/DbHealth';
 import ViewTabs from '../components/ViewTabs';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
 import { canChange } from '../lib/access';
+
+const DB_HEALTH = 'DB Health';
 
 const LOOKUP_SECTIONS = [
   {
@@ -123,6 +126,7 @@ export default function AlertStates() {
   const [categoryOrder, setCategoryOrder] = useState<Record<string, number>>({});
   const [checkQuery, setCheckQuery] = useState('');
   const [refreshedAt, setRefreshedAt] = useState<Date | null>(null);
+  const [dbRefresh, setDbRefresh] = useState(0);
   const [quickLinks, setQuickLinks] = useState<Array<{ id: string; label: string; url: string; color?: string }>>([]);
   const [lookupQueries, setLookupQueries] = useState<LookupQuery[]>([]);
   const [lookupActions, setLookupActions] = useState<{ udp: Record<string, string>; fx: string }>({
@@ -315,7 +319,7 @@ export default function AlertStates() {
 
   useEffect(() => {
     if (!sidebarCategories.length) return;
-    if (category && category !== 'All' && (sidebarCategories.includes(category) || isBillFeed(category))) return;
+    if (category && category !== 'All' && (category === DB_HEALTH || sidebarCategories.includes(category) || isBillFeed(category))) return;
     setCategory(sidebarCategories[0]);
   }, [sidebarCategories, category]);
 
@@ -341,7 +345,7 @@ export default function AlertStates() {
 
   useEffect(() => {
     if (!focusCategory || isBillFeed(focusCategory)) return;
-    if (!sidebarCategories.includes(focusCategory) || focusCategory === category) return;
+    if ((focusCategory !== DB_HEALTH && !sidebarCategories.includes(focusCategory)) || focusCategory === category) return;
     setCategory(focusCategory);
   }, [focusCategory, sidebarCategories, category]);
 
@@ -407,7 +411,7 @@ export default function AlertStates() {
           </div>
           <ViewTabs />
           <div className="mt-1 text-xs font-semibold text-slate-500">
-            {lookupOpen ? 'Order Lookup' : isBillFeed(category) ? 'Bill Feed' : 'Check health and categories'}
+            {lookupOpen ? 'Order Lookup' : category === DB_HEALTH ? 'DB Health' : isBillFeed(category) ? 'Bill Feed' : 'Check health and categories'}
           </div>
         </div>
         <div className="flex-1 flex items-center justify-center gap-2 min-w-0 flex-wrap">
@@ -427,12 +431,14 @@ export default function AlertStates() {
           ))}
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {category === DB_HEALTH ? null : (
           <input
             value={checkQuery}
             onChange={(event) => setCheckQuery(event.target.value)}
             placeholder="Filter checks"
             className="w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
           />
+          )}
           <button className="btn-secondary" onClick={() => navigate('/alert-history')}>
             <History size={14} /> Alert History
           </button>
@@ -440,6 +446,7 @@ export default function AlertStates() {
             className="btn-secondary"
             onClick={() => {
               load(true);
+              setDbRefresh((value) => value + 1);
             }}
           >
             <RefreshCcw size={14} /> Refresh
@@ -500,6 +507,22 @@ export default function AlertStates() {
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => {
+              setLookupOpen(false);
+              setCategory(DB_HEALTH);
+            }}
+            className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-[15px] font-bold transition ${
+              category === DB_HEALTH
+                ? 'border-transparent text-white shadow-sm'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+            }`}
+            style={category === DB_HEALTH ? { background: 'var(--brand-primary)', borderColor: 'var(--brand-primary)' } : undefined}
+          >
+            <span className="h-2 w-2 shrink-0 rounded-full bg-sky-500" />
+            <span className="min-w-0 flex-1 truncate">DB Health</span>
+          </button>
         </div>
         <div className="mt-auto pt-4">
           <button
@@ -527,7 +550,7 @@ export default function AlertStates() {
       </aside>
 
       <section ref={scrollRef} style={{ overflowAnchor: 'none' }} className={`flex-1 min-w-0 min-h-0 pr-1 ${lookupOpen ? 'flex flex-col overflow-hidden' : 'overflow-y-auto pretty-scroll'}`}>
-        {!active && (
+        {!active && category !== DB_HEALTH && (
           <div className="card p-4 mb-4 flex shrink-0 items-center gap-3">
             <Database className="text-amber-500" />
             <div className="text-sm">
@@ -546,7 +569,9 @@ export default function AlertStates() {
           </div>
         )}
 
-        {lookupOpen ? (
+        {category === DB_HEALTH && !lookupOpen ? (
+          <DbHealth refreshKey={dbRefresh} />
+        ) : lookupOpen ? (
           <div className="flex flex-1 min-h-0 flex-col gap-3 animate-floatUp">
             <div className="shrink-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
               <div className="h-1 bg-gradient-to-r from-brand-purple-700 via-brand-primary to-brand-accent" />
