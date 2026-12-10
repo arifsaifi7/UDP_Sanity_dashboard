@@ -240,7 +240,7 @@ export function PipHealth({
     <section className={`rounded-xl border p-3 ${panel}`}>
       <div className="mb-2 flex items-start justify-between gap-2">
         <div>
-          <div className="text-sm font-bold leading-tight">Pending Orders Under Provisioning</div>
+          <div className="text-sm font-bold leading-tight">Pending order (PIP)</div>
           <div className={`text-xs ${muted}`}>{items.length} checks · {total.toLocaleString()} from the saved counts</div>
         </div>
         <ExportButton

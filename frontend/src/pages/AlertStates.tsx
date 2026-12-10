@@ -7,6 +7,7 @@ import LoadNotice from '../components/LoadNotice';
 import type { Scenario } from '../lib/types';
 import Widget from '../components/Widget';
 import CategoryVisibility, { bandColor, tallyBands, worstBand } from '../components/CategoryVisibility';
+import SanityFlow from '../components/SanityFlow';
 import DbHealth from '../components/DbHealth';
 import ViewTabs from '../components/ViewTabs';
 import { displayValue } from '../lib/istTime';
@@ -820,7 +821,10 @@ export default function AlertStates() {
         ) : (
           <div className="space-y-4">
             {category.trim().toLowerCase() === 'sanity' ? (
-              <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+              <div className="space-y-4">
+                <SanityFlow />
+                <CategoryVisibility category={category} scenarios={filtered} connectionId={active?.id} />
+              </div>
             ) : categoryPresentation(category) ? (
               <div className={categoryPresentation(category) === 'chart' ? 'grid grid-cols-1 xl:grid-cols-2 gap-4' : 'space-y-4'}>
                 {filtered.map((scenario) => (

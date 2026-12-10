@@ -7,6 +7,68 @@ const { buildSanityPdf } = require('../services/simplePdf');
 const router = express.Router();
 router.use(authRequired);
 
+const LOB_FLOW_SQL = `
+SELECT
+    LOB,
+    ACTION_NAME,
+    LOB_NAME,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'COMPLETED' THEN 1 END) AS COMPLETED,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'SOFT SUCCESS' THEN 1 END) AS SOFT_SUCCESS,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'FAILED' THEN 1 END) AS FAILED,
+    COUNT(CASE WHEN UPPER(TRIM(STATUS)) = 'INITIATED' THEN 1 END) AS INITIATED,
+    SUM(NVL(PROFILE_ACTIVE, 0)) AS PROFILE_ACTIVE,
+    SUM(NVL(PROFILE_CLOSE, 0)) AS PROFILE_CLOSE,
+    SUM(NVL(PTP_BULK, 0)) AS PTP_BULK
+FROM ALL_LOB_UNBARRING_RESUMPTION
+WHERE START_DATE >= SYSDATE - NUMTODSINTERVAL(:from_mins, 'MINUTE')
+  AND START_DATE <= SYSDATE - NUMTODSINTERVAL(:to_mins, 'MINUTE')
+GROUP BY LOB, ACTION_NAME, LOB_NAME
+ORDER BY LOB, ACTION_NAME, LOB_NAME
+`;
+
+function fieldOf(row, name) {
+  if (!row || typeof row !== 'object') return undefined;
+  if (row[name] != null) return row[name];
+  const key = Object.keys(row).find((item) => item.toLowerCase() === name.toLowerCase());
+  return key ? row[key] : undefined;
+}
+
+function asCount(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function lobFlowRow(row) {
+  return {
+    lob: String(fieldOf(row, 'LOB') || '').trim(),
+    action: String(fieldOf(row, 'ACTION_NAME') || '').trim(),
+    lobName: String(fieldOf(row, 'LOB_NAME') || '').trim(),
+    completed: asCount(fieldOf(row, 'COMPLETED')),
+    softSuccess: asCount(fieldOf(row, 'SOFT_SUCCESS')),
+    failed: asCount(fieldOf(row, 'FAILED')),
+    initiated: asCount(fieldOf(row, 'INITIATED')),
+    profileActive: asCount(fieldOf(row, 'PROFILE_ACTIVE')),
+    profileClose: asCount(fieldOf(row, 'PROFILE_CLOSE')),
+    ptpBulk: asCount(fieldOf(row, 'PTP_BULK')),
+  };
+}
+
+router.get('/lob-flow', async (req, res) => {
+  const fromMins = Math.trunc(Number(req.query.fromMinutes));
+  const toMins = Math.trunc(Number(req.query.toMinutes || 0));
+  if (!Number.isFinite(fromMins) || !Number.isFinite(toMins) || fromMins < 1 || fromMins > 10080 || toMins < 0 || toMins >= fromMins) {
+    return res.status(400).json({ error: 'Choose a window from 1 minute up to 7 days, with the start before the end.', rows: [] });
+  }
+  const conn = db.prepare('SELECT * FROM db_connections WHERE is_active = 1 LIMIT 1').get();
+  if (!conn) return res.status(400).json({ error: 'No active DB connection configured', rows: [] });
+  try {
+    const rows = await runQuery(conn, LOB_FLOW_SQL, { from_mins: fromMins, to_mins: toMins }, { maxRows: 500, callTimeout: 60000 });
+    res.json({ fromMinutes: fromMins, toMinutes: toMins, rows: (rows || []).map(lobFlowRow) });
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Could not read the sanity window', rows: [] });
+  }
+});
+
 const MAX_ROWS = 30;
 const MAX_COLS = 12;
 const MAX_CELL = 80;

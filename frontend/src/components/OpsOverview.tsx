@@ -59,6 +59,12 @@ interface OcpHealth {
   overall?: { healthPct: number | null; total?: number; running?: number; restarts?: number } | null;
 }
 
+interface FleetBrief {
+  error?: string;
+  counts?: { total: number; go: number; warn: number; nogo: number; down: number } | null;
+  databases?: Array<{ alias: string; gate?: string }>;
+}
+
 interface Props {
   scenarios: Scenario[];
   refreshKey: number;
@@ -150,6 +156,7 @@ export default function OpsOverview({
   const [solaceError, setSolaceError] = useState('');
   const [links, setLinks] = useState<LinkItem[]>([]);
   const [ocp, setOcp] = useState<OcpHealth | null>(null);
+  const [fleet, setFleet] = useState<FleetBrief | null>(null);
   const [focusId, setFocusId] = useState('');
 
   const visible = useMemo(() => {
@@ -177,7 +184,6 @@ export default function OpsOverview({
     return [...names];
   }, [scenarios]);
   const openAlerts = alerts.filter((row) => !row.resolved_at && /^(queued|sending|failed)$/i.test(String(row.status || ''))).length;
-  const withResult = scenarios.filter((scenario) => (scenario.snapshot?.rows?.length || 0) > 0).length;
   const fetched = latestFetch(scenarios);
   const now = Date.now();
   const alertsIn = (hours: number) => alerts.filter((row) => {
@@ -231,6 +237,11 @@ export default function OpsOverview({
       if (!stop) setOcp(response.data || null);
     }).catch((error: any) => {
       if (!stop) setOcp({ error: error?.response?.data?.error || 'OpenShift summary is unavailable', clusters: [] });
+    });
+    api.get<FleetBrief>('/db-health').then((response) => {
+      if (!stop) setFleet(response.data || null);
+    }).catch((error: any) => {
+      if (!stop) setFleet({ error: error?.response?.data?.error || 'DB health is unavailable', databases: [] });
     });
     return () => {
       stop = true;
@@ -330,7 +341,7 @@ export default function OpsOverview({
     { label: 'Critical', target: 'ops-overall', value: String(counts.critical), title: 'Show overall health', className: dark ? 'border-rose-400 text-rose-200' : 'border-rose-600 text-rose-700' },
     { label: 'Warning', target: 'ops-overall', value: String(counts.warning), title: 'Show overall health', className: dark ? 'border-amber-400 text-amber-100' : 'border-amber-600 text-amber-800' },
     { label: 'Open alerts', target: 'ops-noc', value: String(openAlerts), title: 'Show the NOC alert summary', className: dark ? 'border-orange-400 text-orange-100' : 'border-orange-600 text-orange-800' },
-    { label: 'PIP', target: 'ops-pip', value: String(pipCount), title: 'Show provisioning in progress', className: dark ? 'border-sky-400 text-sky-100' : 'border-sky-700 text-sky-800' },
+    { label: 'Pending order (PIP)', target: 'ops-pip', value: String(pipCount), title: 'Show pending orders', className: dark ? 'border-sky-400 text-sky-100' : 'border-sky-700 text-sky-800' },
     { label: 'Sanity', target: 'ops-sanity', value: String(sanityFlagged), title: 'Show the SANITY summary', className: dark ? 'border-violet-400 text-violet-100' : 'border-violet-700 text-violet-800' },
   ];
 
@@ -401,11 +412,24 @@ export default function OpsOverview({
           <div className="mt-1.5 text-base font-bold tabular-nums">{orderPct == null ? 'No graded order check' : `${orderPct}% healthy`}</div>
           <div className={`mt-1 text-xs ${muted}`}>{orderScenarios.length} checks · critical {orderCounts.critical} · warning {orderCounts.warning}</div>
         </button>
-        <article className={`rounded-xl border-l-4 p-3 ${dark ? 'border-sky-400 bg-sky-950' : 'border-sky-500 bg-sky-50'}`}>
-          <div className="flex items-center gap-1.5 text-sm font-bold"><Database size={16} className={dark ? 'text-sky-300' : 'text-sky-700'} /> Database health</div>
-          <div className="mt-1.5 text-base font-bold">{connectionName ? connectionName : 'Not selected'}</div>
-          <div className={`mt-1 text-xs ${muted}`}>{withResult} of {scenarios.length} checks have a result. Sessions, tablespace, and CPU are not collected.</div>
-        </article>
+        <button type="button" className={`rounded-xl border-l-4 p-3 text-left ${dark ? 'border-sky-400 bg-sky-950' : 'border-sky-500 bg-sky-50'}`} onClick={() => navigate('/alert-states?category=DB%20Health')} title="Open DB Health">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-bold"><Database size={16} className={dark ? 'text-sky-300' : 'text-sky-700'} /> Database health</div>
+            <div className="text-base font-bold tabular-nums">{fleet?.counts?.total ? `${Math.round(((fleet.counts.go || 0) * 100) / fleet.counts.total)}%` : '—'}</div>
+          </div>
+          {fleet?.error ? <div className={`mt-1.5 text-xs ${muted}`}>{fleet.error}</div> : (
+            <>
+              <div className={`mt-1.5 text-xs ${muted}`}>
+                {fleet?.counts
+                  ? `GO ${fleet.counts.go} · WARN ${fleet.counts.warn} · NO-GO ${fleet.counts.nogo} · unreachable ${fleet.counts.down}`
+                  : 'Waiting for the fleet sweep.'}
+              </div>
+              <div className={`mt-1 truncate text-xs ${muted}`}>
+                {(fleet?.databases || []).slice(0, 4).map((db) => `${db.alias} ${db.gate || ''}`).join(' · ') || (connectionName ? connectionName : 'Open DB Health')}
+              </div>
+            </>
+          )}
+        </button>
         <button type="button" className={`rounded-xl border-l-4 p-3 text-left ${dark ? 'border-violet-400 bg-violet-950' : 'border-violet-600 bg-violet-50'}`} onClick={() => navigate('/solace')}>
           <div className="flex items-center gap-1.5 text-sm font-bold"><Boxes size={16} className={dark ? 'text-violet-300' : 'text-violet-700'} /> Solace health</div>
           {solaceError ? <div className={`mt-1.5 text-xs ${muted}`}>{solaceError}</div> : (
