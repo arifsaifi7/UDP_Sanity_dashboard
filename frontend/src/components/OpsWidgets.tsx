@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import api, { requestError } from '../lib/api';
 import type { Scenario } from '../lib/types';
 import { gradeScenario, type HealthBand } from './CategoryVisibility';
+import { StatusSegmentBar, formatCount, segmentsFromCounts } from './StatusSegmentBar';
 
 const WidgetChart = lazy(() => import('./WidgetChart'));
 
@@ -400,6 +402,19 @@ export function AnomalyHealth({
   );
 }
 
+interface FlowStat {
+  action?: string;
+  lob?: string;
+  lobName?: string;
+  completed?: number;
+  softSuccess?: number;
+  failed?: number;
+  initiated?: number;
+  profileActive?: number;
+  profileClose?: number;
+  ptpBulk?: number;
+}
+
 const SANITY_GROUPS = [
   { label: 'Missing records', test: /missing/i },
   { label: 'DB sync failures', test: /sync/i },
@@ -443,6 +458,52 @@ export function SanityHealth({
     const band = gradeScenario(scenario);
     return band === 'critical' || band === 'warning';
   }).length;
+  const [flowRows, setFlowRows] = useState<FlowStat[]>([]);
+  const [flowError, setFlowError] = useState('');
+  const [flowReady, setFlowReady] = useState(false);
+  const flowFlight = useRef(false);
+  const flowAgain = useRef(false);
+  useEffect(() => {
+    let stop = false;
+    const run = () => {
+      if (stop) return;
+      if (flowFlight.current) {
+        flowAgain.current = true;
+        return;
+      }
+      flowFlight.current = true;
+      api.get<{ rows?: FlowStat[]; error?: string }>('/sanity/lob-flow', { params: { fromMinutes: 45, toMinutes: 0 }, timeout: 70000 }).then((response) => {
+        if (stop) return;
+        setFlowRows(Array.isArray(response.data?.rows) ? response.data.rows : []);
+        setFlowError(response.data?.error || '');
+      }).catch((err) => {
+        if (!stop) setFlowError(requestError(err, 'Could not read the sanity flow'));
+      }).finally(() => {
+        flowFlight.current = false;
+        if (!stop) setFlowReady(true);
+        if (flowAgain.current) {
+          flowAgain.current = false;
+          run();
+        }
+      });
+    };
+    run();
+    return () => {
+      stop = true;
+    };
+  }, [refreshKey]);
+  const flow = flowRows.reduce((sum, row) => {
+    sum.completed += Number(row.completed) || 0;
+    sum.softSuccess += Number(row.softSuccess) || 0;
+    sum.failed += Number(row.failed) || 0;
+    sum.initiated += Number(row.initiated) || 0;
+    sum.profileActive += Number(row.profileActive) || 0;
+    sum.profileClose += Number(row.profileClose) || 0;
+    sum.ptpBulk += Number(row.ptpBulk) || 0;
+    return sum;
+  }, { completed: 0, softSuccess: 0, failed: 0, initiated: 0, profileActive: 0, profileClose: 0, ptpBulk: 0 });
+  const flowSegments = segmentsFromCounts(flow);
+  const flowAttention = flowRows.filter((row) => (Number(row.failed) || 0) > 0 || (Number(row.initiated) || 0) > 0).slice(0, 4);
 
   return (
     <section className={`rounded-xl border p-3 ${panel}`}>
@@ -459,6 +520,40 @@ export function SanityHealth({
             return [scenario.name, gradeScenario(scenario), count, before ?? '', before == null ? '' : count - before];
           }))}
         />
+      </div>
+      <div className="mb-2">
+        <div className={`text-[11px] font-bold ${muted}`}>Sanity flow · last 45 min</div>
+        {flowError && !flowRows.length ? <div className="mt-1 text-[11px] text-rose-700">{flowError}</div> : !flowReady ? <div className={`mt-1 text-[11px] ${muted}`}>Reading the window…</div> : (
+          <>
+            <div className="mt-1">
+              <StatusSegmentBar data={flowSegments} blink={false} onOpen={() => undefined} />
+            </div>
+            <div className="mt-1 flex flex-wrap gap-x-2 text-[10px] font-semibold leading-tight">
+              <span style={{ color: '#047857' }}>Completed {formatCount(flow.completed + flow.softSuccess)}</span>
+              <span style={{ color: '#B91C1C' }}>Failed {formatCount(flow.failed)}</span>
+              <span style={{ color: '#A16207' }}>Initiated {formatCount(flow.initiated)}</span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap gap-x-2 text-[10px] font-semibold leading-tight">
+              <span style={{ color: '#4F46E5' }}>Profile active {formatCount(flow.profileActive)}</span>
+              <span style={{ color: '#7C3AED' }}>Profile close {formatCount(flow.profileClose)}</span>
+              <span style={{ color: '#0284C7' }}>PTP bulk {formatCount(flow.ptpBulk)}</span>
+            </div>
+            {flowAttention.length ? (
+              <div className="mt-1 space-y-0.5">
+                {flowAttention.map((row) => (
+                  <div key={`${row.action}-${row.lob}-${row.lobName}`} className="flex items-center justify-between gap-2 text-[10px] font-semibold">
+                    <span className="truncate">{`${row.action || 'Order'} · ${row.lobName || row.lob || 'LOB'}`}</span>
+                    <span className="shrink-0 tabular-nums">
+                      <span style={{ color: '#B91C1C' }}>{formatCount(Number(row.failed) || 0)}</span>
+                      <span className={muted}> / </span>
+                      <span style={{ color: '#A16207' }}>{formatCount(Number(row.initiated) || 0)}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
       <div className="mb-2 grid grid-cols-2 gap-1">
         {SANITY_GROUPS.map((group) => {

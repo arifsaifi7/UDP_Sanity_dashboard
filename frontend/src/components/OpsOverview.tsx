@@ -593,17 +593,17 @@ export default function OpsOverview({
       </div>
 
       <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
-        <div id="ops-pip" className={mark('ops-pip')}>
-          <PipHealth title="Unbarring/Resumption Order PIP" side="restore" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
-        </div>
-        <div id="ops-pip-barring" className={mark('ops-pip-barring')}>
-          <PipHealth title="Barring/Suspension Order PIP" side="restrict" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
-        </div>
         <div id="ops-anomaly-restore" className={mark('ops-anomaly-restore')}>
           <AnomalyHealth title="Unbarring/Resumption Anomaly detection" source="Payment received order not created" side="restore" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
         </div>
         <div id="ops-anomaly-restrict" className={mark('ops-anomaly-restrict')}>
           <AnomalyHealth title="Barring/Suspension Anomaly detection" source="BARRING DUE" side="restrict" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+        </div>
+        <div id="ops-pip" className={mark('ops-pip')}>
+          <PipHealth title="Unbarring/Resumption Order PIP" side="restore" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+        </div>
+        <div id="ops-pip-barring" className={mark('ops-pip-barring')}>
+          <PipHealth title="Barring/Suspension Order PIP" side="restrict" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
         </div>
       </div>
 
