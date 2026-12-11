@@ -2,6 +2,11 @@
 # The dashboard server calls GitHub through the Airtel proxy and applies main.
 # GitHub-hosted runners cannot open N1VL-PA-SRE02, so the connection starts
 # on the server, in the same direction as the Teams relay.
+#
+# github_relay.env (mode 600) keeps the Teams token on udp-teams-relay.
+# Add a separate line only if you want the sync calls authenticated:
+#   GITHUB_SYNC_TOKEN=<fine-grained token for UDP_Sanity_dashboard, Contents: Read>
+# The Teams token is never sent to the dashboard repository.
 # Solace, backend/.env, github_relay.env, the database, and ffmpeg stay put.
 
 set -u
@@ -9,7 +14,10 @@ ROOT="${UDP_ROOT:-/home/brp_user/AUTOMATION_DIR/UDP_Sanity_dashboard}"
 PROXY="${UDP_PROXY:-http://appproxy.airtel.com:4145}"
 REPO="arifsaifi7/UDP_Sanity_dashboard"
 BRANCH="main"
-INTERVAL="${UDP_SYNC_INTERVAL:-60}"
+INTERVAL="${UDP_SYNC_INTERVAL:-90}"
+SYNC_TOKEN=""
+TOKEN_WARNED=0
+umask 077
 
 export http_proxy="$PROXY"
 export https_proxy="$PROXY"
@@ -31,42 +39,135 @@ if command -v flock >/dev/null 2>&1; then
 fi
 
 log() {
-  echo "$(date '+%Y-%m-%d %H:%M:%S') $*"
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >&2
+}
+
+load_sync_token() {
+  SYNC_TOKEN=""
+  local envfile="$ROOT/github_relay.env"
+  [ -f "$envfile" ] || return 0
+  local line key value sync=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      ''|\#*) continue ;;
+    esac
+    key="${line%%=*}"
+    value="${line#*=}"
+    key="${key#export }"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}" ;;
+      \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
+    case "$key" in
+      GITHUB_SYNC_TOKEN) sync="$value" ;;
+    esac
+  done < "$envfile"
+  if [ -z "$sync" ]; then
+    log "sync uses the public repository; the udp-teams-relay token stays on Teams"
+    return 0
+  fi
+  SYNC_TOKEN="$sync"
+  log "sync token length ${#SYNC_TOKEN}"
+}
+
+github_get() {
+  local url="$1"
+  local cfg body code try
+  body="$(mktemp /tmp/udp-sync-body.XXXXXX)"
+  for try in token public; do
+    if [ "$try" = "token" ] && { [ -z "$SYNC_TOKEN" ] || [ "$TOKEN_WARNED" = "1" ]; }; then
+      continue
+    fi
+    cfg="$(mktemp /tmp/udp-sync-cfg.XXXXXX)"
+    if [ "$try" = "token" ]; then
+      printf 'header = "Authorization: Bearer %s"\n' "$SYNC_TOKEN" > "$cfg"
+    else
+      : > "$cfg"
+    fi
+    chmod 600 "$cfg"
+    code="$(curl --config "$cfg" --silent --show-error --http1.1 --max-time 25 --connect-timeout 12 \
+      -x "$PROXY" \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      -H "User-Agent: udp-server-sync" \
+      -o "$body" -w '%{http_code}' \
+      --url "$url" 2>/dev/null || true)"
+    rm -f "$cfg"
+    if [ "$code" = "200" ]; then
+      cat "$body"
+      rm -f "$body"
+      return 0
+    fi
+    if [ "$try" = "token" ] && [ "$TOKEN_WARNED" != "1" ] && { [ "$code" = "401" ] || [ "$code" = "404" ]; }; then
+      TOKEN_WARNED=1
+      log "sync token got HTTP ${code} for ${REPO}; using the public repository"
+    fi
+  done
+  rm -f "$body"
+  return 1
+}
+
+json_field() {
+  local field="$1"
+  node -e '
+    let s = "";
+    process.stdin.on("data", (d) => { s += d; });
+    process.stdin.on("end", () => {
+      try {
+        const data = JSON.parse(s);
+        const value = String(data[process.argv[1]] || "").trim();
+        if (/^[0-9a-f]{40}$/.test(value)) process.stdout.write(value);
+      } catch (err) { /* not the commit payload */ }
+    });
+  ' "$field"
 }
 
 remote_sha() {
-  curl -fsS --retry 2 --max-time 25 -x "$PROXY" \
-    -H "Accept: application/vnd.github+json" \
-    -H "User-Agent: udp-server-sync" \
-    "https://api.github.com/repos/${REPO}/commits/${BRANCH}" \
-    | sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1
+  local json
+  json="$(github_get "https://api.github.com/repos/${REPO}/commits/${BRANCH}")" || return 1
+  printf '%s' "$json" | json_field sha
+}
+
+release_sha() {
+  local json
+  json="$(github_get "https://api.github.com/repos/${REPO}/releases/tags/server-sync")" || return 1
+  printf '%s' "$json" | json_field body
 }
 
 apply_sha() {
   local sha="$1"
-  local work archive src backend_deps old
+  local work archive src backend_deps old dist
   work="$(mktemp -d /tmp/udp-sync.XXXXXX)"
   archive="$work/src.tgz"
+  dist="$work/dist.tgz"
   if ! curl -fL --retry 2 --max-time 180 -x "$PROXY" -o "$archive" \
-      "https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"; then
-    log "download of ${BRANCH} failed"
+      "https://github.com/${REPO}/archive/${sha}.tar.gz"; then
+    log "download of ${sha} failed"
+    rm -rf "$work"
+    return 1
+  fi
+  if ! curl -fL --retry 2 --max-time 180 -x "$PROXY" -o "$dist" \
+      "https://github.com/${REPO}/releases/download/server-sync/frontend-dist.tar.gz"; then
+    log "page bundle for ${sha} could not be downloaded"
     rm -rf "$work"
     return 1
   fi
   tar -xzf "$archive" -C "$work"
-  src="$work/UDP_Sanity_dashboard-${BRANCH}"
-  if [ ! -f "$src/frontend/package.json" ] || [ ! -f "$src/backend/src/server.js" ]; then
+  src="$(find "$work" -mindepth 1 -maxdepth 1 -type d -name 'UDP_Sanity_dashboard-*' | head -n 1)"
+  if [ -z "$src" ] || [ ! -f "$src/backend/src/server.js" ]; then
     log "archive layout was not the dashboard"
     rm -rf "$work"
     return 1
   fi
-  if ! command -v npm >/dev/null 2>&1; then
-    log "npm is not installed, so the page bundle cannot be rebuilt"
-    rm -rf "$work"
-    return 1
-  fi
-  if ! (cd "$src/frontend" && npm ci && npm run build); then
-    log "frontend build failed; live pages were left unchanged"
+  rm -rf "$src/frontend/dist"
+  mkdir -p "$src/frontend/dist"
+  if ! tar -xzf "$dist" -C "$src/frontend/dist" || [ ! -f "$src/frontend/dist/index.html" ]; then
+    log "page bundle did not contain index.html"
     rm -rf "$work"
     return 1
   fi
@@ -99,13 +200,13 @@ apply_sha() {
       . | tar -C "$ROOT" -xf -
   fi
   if [ "$backend_deps" = "1" ]; then
-    if ! (cd "$ROOT/backend" && npm ci --omit=dev); then
+    if ! command -v npm >/dev/null 2>&1 || ! (cd "$ROOT/backend" && npm ci --omit=dev); then
       log "backend dependency install failed; process was not restarted"
       rm -rf "$work"
       return 1
     fi
   fi
-  if command -v chmod >/dev/null 2>&1 && [ -f "$ROOT/backend/bin/ffmpeg" ]; then
+  if [ -f "$ROOT/backend/bin/ffmpeg" ]; then
     chmod +x "$ROOT/backend/bin/ffmpeg" || true
   fi
   old="$(ss -lptn 'sport = :4000' 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -n 1)"
@@ -126,7 +227,7 @@ apply_sha() {
 }
 
 once() {
-  local sha have
+  local sha have published
   sha="$(remote_sha || true)"
   if [ -z "${sha}" ]; then
     log "GitHub did not return a commit through the proxy"
@@ -140,9 +241,24 @@ once() {
     log "already on ${sha}"
     return 0
   fi
+  published="$(release_sha || true)"
+  if [ "$published" != "$sha" ]; then
+    log "page bundle for ${sha} is not published yet"
+    return 0
+  fi
   log "main is ${sha}"
   apply_sha "$sha"
 }
+
+reload_if_changed() {
+  local installed="$ROOT/deploy/server-github-sync.sh"
+  if [ -f "$installed" ] && [ -f "$0" ] && ! cmp -s "$installed" "$0"; then
+    log "reloading the sync script"
+    exec "$installed"
+  fi
+}
+
+load_sync_token
 
 if [ "${1:-}" = "--once" ]; then
   once
@@ -151,6 +267,7 @@ fi
 
 log "watching ${REPO} ${BRANCH} every ${INTERVAL}s"
 while true; do
+  reload_if_changed
   once || true
   sleep "$INTERVAL"
 done
