@@ -28,15 +28,11 @@ jobs:
         working-directory: frontend
         run: npm ci && npm run build
 
-      - name: Pack the page bundle
-        run: tar -czf frontend-dist.tar.gz -C frontend/dist .
-
-      - name: Publish the server-sync release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Publish the pages on the server-sync branch
         run: |
-          gh release delete server-sync --yes --cleanup-tag || true
-          gh release create server-sync frontend-dist.tar.gz \
-            --target "${GITHUB_SHA}" \
-            --title "server-sync" \
-            --notes "${GITHUB_SHA}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf '%s\n' "$GITHUB_SHA" > SERVER_SYNC_SHA
+          git add -f SERVER_SYNC_SHA frontend/dist
+          git commit -m "bundle ${GITHUB_SHA}"
+          git push origin HEAD:server-sync --force

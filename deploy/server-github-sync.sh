@@ -7,6 +7,8 @@
 # Add a separate line only if you want the sync calls authenticated:
 #   GITHUB_SYNC_TOKEN=<fine-grained token for UDP_Sanity_dashboard, Contents: Read>
 # The Teams token is never sent to the dashboard repository.
+# The page bundle is the server-sync branch. Release-asset downloads return 403
+# through the Airtel proxy, while github.com archive downloads succeed.
 # Solace, backend/.env, github_relay.env, the database, and ffmpeg stay put.
 
 set -u
@@ -133,41 +135,41 @@ remote_sha() {
   printf '%s' "$json" | json_field sha
 }
 
-release_sha() {
+bundle_sha() {
   local json
-  json="$(github_get "https://api.github.com/repos/${REPO}/releases/tags/server-sync")" || return 1
-  printf '%s' "$json" | json_field body
+  json="$(github_get "https://api.github.com/repos/${REPO}/contents/SERVER_SYNC_SHA?ref=server-sync")" || return 1
+  printf '%s' "$json" | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => { s += d; });
+    process.stdin.on("end", () => {
+      try {
+        const data = JSON.parse(s);
+        const raw = Buffer.from(String(data.content || "").replace(/\s/g, ""), "base64").toString("utf8").trim();
+        if (/^[0-9a-f]{40}$/.test(raw)) process.stdout.write(raw);
+      } catch (err) { /* bundle file is not published yet */ }
+    });
+  '
 }
 
 apply_sha() {
   local sha="$1"
-  local work archive src backend_deps old dist
+  local work archive src backend_deps old packed
   work="$(mktemp -d /tmp/udp-sync.XXXXXX)"
   archive="$work/src.tgz"
-  dist="$work/dist.tgz"
-  if ! curl -fL --retry 2 --max-time 180 -x "$PROXY" -o "$archive" \
-      "https://github.com/${REPO}/archive/${sha}.tar.gz"; then
-    log "download of ${sha} failed"
-    rm -rf "$work"
-    return 1
-  fi
-  if ! curl -fL --retry 2 --max-time 180 -x "$PROXY" -o "$dist" \
-      "https://github.com/${REPO}/releases/download/server-sync/frontend-dist.tar.gz"; then
-    log "page bundle for ${sha} could not be downloaded"
+  if ! curl --silent --show-error --fail --location --retry 2 --max-time 180 -x "$PROXY" -o "$archive" \
+      "https://github.com/${REPO}/archive/refs/heads/server-sync.tar.gz"; then
+    log "download of the page bundle failed"
     rm -rf "$work"
     return 1
   fi
   tar -xzf "$archive" -C "$work"
   src="$(find "$work" -mindepth 1 -maxdepth 1 -type d -name 'UDP_Sanity_dashboard-*' | head -n 1)"
-  if [ -z "$src" ] || [ ! -f "$src/backend/src/server.js" ]; then
-    log "archive layout was not the dashboard"
-    rm -rf "$work"
-    return 1
+  packed=""
+  if [ -n "$src" ] && [ -f "$src/SERVER_SYNC_SHA" ]; then
+    packed="$(tr -d '[:space:]' < "$src/SERVER_SYNC_SHA")"
   fi
-  rm -rf "$src/frontend/dist"
-  mkdir -p "$src/frontend/dist"
-  if ! tar -xzf "$dist" -C "$src/frontend/dist" || [ ! -f "$src/frontend/dist/index.html" ]; then
-    log "page bundle did not contain index.html"
+  if [ -z "$src" ] || [ ! -f "$src/backend/src/server.js" ] || [ "$packed" != "$sha" ] || [ ! -f "$src/frontend/dist/index.html" ]; then
+    log "page bundle for ${sha} is not in the archive"
     rm -rf "$work"
     return 1
   fi
@@ -185,6 +187,7 @@ apply_sha() {
       --exclude 'backend/node_modules/' \
       --exclude 'backend/bin/' \
       --exclude 'frontend/node_modules/' \
+      --exclude 'SERVER_SYNC_SHA' \
       --exclude '.git/' \
       "$src/" "$ROOT/"
   else
@@ -196,6 +199,7 @@ apply_sha() {
       --exclude=backend/node_modules \
       --exclude=backend/bin \
       --exclude=frontend/node_modules \
+      --exclude=SERVER_SYNC_SHA \
       --exclude=.git \
       . | tar -C "$ROOT" -xf -
   fi
@@ -241,7 +245,7 @@ once() {
     log "already on ${sha}"
     return 0
   fi
-  published="$(release_sha || true)"
+  published="$(bundle_sha || true)"
   if [ "$published" != "$sha" ]; then
     log "page bundle for ${sha} is not published yet"
     return 0
