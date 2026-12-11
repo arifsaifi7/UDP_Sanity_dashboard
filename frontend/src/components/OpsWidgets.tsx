@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import api, { requestError } from '../lib/api';
 import type { Scenario } from '../lib/types';
 import { gradeScenario, type HealthBand } from './CategoryVisibility';
-import { StatusSegmentBar, formatCount, segmentsFromCounts } from './StatusSegmentBar';
+import { formatCount } from './StatusSegmentBar';
 
 const WidgetChart = lazy(() => import('./WidgetChart'));
 
@@ -415,23 +415,18 @@ interface FlowStat {
   ptpBulk?: number;
 }
 
-const SANITY_GROUPS = [
-  { label: 'Missing records', test: /missing/i },
-  { label: 'DB sync failures', test: /sync/i },
-  { label: 'Workflow failures', test: /workflow/i },
-  { label: 'Validation failures', test: /valid/i },
-  { label: 'Stuck transactions', test: /stuck/i },
-  { label: 'Timestamp issues', test: /time ?stamp|time gap|delay/i },
-];
+const FLOW_ACTION_ORDER = ['Unbarring', 'Barring', 'Resumption', 'Suspension', 'Disconnection'];
+
+function flowRank(name?: string) {
+  const index = FLOW_ACTION_ORDER.findIndex((item) => item.toLowerCase() === String(name || '').toLowerCase());
+  return index === -1 ? FLOW_ACTION_ORDER.length : index;
+}
 
 export function SanityHealth({
-  scenarios,
   dark,
   muted,
   panel,
-  query,
   refreshKey,
-  onOpen,
 }: {
   scenarios: Scenario[];
   dark: boolean;
@@ -441,23 +436,6 @@ export function SanityHealth({
   refreshKey: number;
   onOpen: (scenario: Scenario) => void;
 }) {
-  const needle = query.trim().toLowerCase();
-  const items = scenarios.filter((scenario) => isSanityScenario(scenario) && (!needle || `${scenario.name} ${scenario.description || ''}`.toLowerCase().includes(needle)));
-  const previous = useRef<Record<string, number>>({});
-  const [baseline, setBaseline] = useState<Record<string, number>>({});
-  const signature = items.map((scenario) => `${scenario.id}:${scenarioCount(scenario) || 0}`).join('|');
-  useEffect(() => {
-    setBaseline(previous.current);
-    const next: Record<string, number> = {};
-    items.forEach((scenario) => {
-      next[scenario.id] = scenarioCount(scenario) || 0;
-    });
-    previous.current = next;
-  }, [signature, refreshKey]);
-  const flagged = items.filter((scenario) => {
-    const band = gradeScenario(scenario);
-    return band === 'critical' || band === 'warning';
-  }).length;
   const [flowRows, setFlowRows] = useState<FlowStat[]>([]);
   const [flowError, setFlowError] = useState('');
   const [flowReady, setFlowReady] = useState(false);
@@ -502,89 +480,53 @@ export function SanityHealth({
     sum.ptpBulk += Number(row.ptpBulk) || 0;
     return sum;
   }, { completed: 0, softSuccess: 0, failed: 0, initiated: 0, profileActive: 0, profileClose: 0, ptpBulk: 0 });
-  const flowSegments = segmentsFromCounts(flow);
-  const flowAttention = flowRows.filter((row) => (Number(row.failed) || 0) > 0 || (Number(row.initiated) || 0) > 0).slice(0, 4);
+  const flowLines = flowRows.slice().sort((a, b) => flowRank(a.action) - flowRank(b.action) || String(a.lobName || a.lob || '').localeCompare(String(b.lobName || b.lob || '')));
 
   return (
     <section className={`rounded-xl border p-3 ${panel}`}>
       <div className="mb-2 flex items-start justify-between gap-2">
         <div>
           <div className="text-sm font-bold">SANITY</div>
-          <div className={`text-xs ${muted}`}>{items.length} checks · {flagged} critical or warning</div>
+          <div className={`text-xs ${muted}`}>Sanity flow · last 45 min</div>
         </div>
         <ExportButton
           dark={dark}
-          onClick={() => downloadCsv('sanity-checks.csv', ['check', 'grade', 'count', 'previous', 'change'], items.map((scenario) => {
-            const count = scenarioCount(scenario) || 0;
-            const before = baseline[scenario.id];
-            return [scenario.name, gradeScenario(scenario), count, before ?? '', before == null ? '' : count - before];
-          }))}
+          onClick={() => downloadCsv('sanity-flow.csv', ['action', 'lob', 'completed', 'soft_success', 'failed', 'initiated', 'profile_active', 'profile_close', 'ptp_bulk'], flowLines.map((row) => [row.action || '', row.lobName || row.lob || '', row.completed || 0, row.softSuccess || 0, row.failed || 0, row.initiated || 0, row.profileActive || 0, row.profileClose || 0, row.ptpBulk || 0]))}
         />
       </div>
-      <div className="mb-2">
-        <div className={`text-[11px] font-bold ${muted}`}>Sanity flow · last 45 min</div>
-        {flowError && !flowRows.length ? <div className="mt-1 text-[11px] text-rose-700">{flowError}</div> : !flowReady ? <div className={`mt-1 text-[11px] ${muted}`}>Reading the window…</div> : (
-          <>
-            <div className="mt-1">
-              <StatusSegmentBar data={flowSegments} blink={false} onOpen={() => undefined} />
-            </div>
-            <div className="mt-1 flex flex-wrap gap-x-2 text-[10px] font-semibold leading-tight">
-              <span style={{ color: '#047857' }}>Completed {formatCount(flow.completed + flow.softSuccess)}</span>
-              <span style={{ color: '#B91C1C' }}>Failed {formatCount(flow.failed)}</span>
-              <span style={{ color: '#A16207' }}>Initiated {formatCount(flow.initiated)}</span>
-            </div>
-            <div className="mt-0.5 flex flex-wrap gap-x-2 text-[10px] font-semibold leading-tight">
-              <span style={{ color: '#4F46E5' }}>Profile active {formatCount(flow.profileActive)}</span>
-              <span style={{ color: '#7C3AED' }}>Profile close {formatCount(flow.profileClose)}</span>
-              <span style={{ color: '#0284C7' }}>PTP bulk {formatCount(flow.ptpBulk)}</span>
-            </div>
-            {flowAttention.length ? (
-              <div className="mt-1 space-y-0.5">
-                {flowAttention.map((row) => (
-                  <div key={`${row.action}-${row.lob}-${row.lobName}`} className="flex items-center justify-between gap-2 text-[10px] font-semibold">
-                    <span className="truncate">{`${row.action || 'Order'} · ${row.lobName || row.lob || 'LOB'}`}</span>
-                    <span className="shrink-0 tabular-nums">
-                      <span style={{ color: '#B91C1C' }}>{formatCount(Number(row.failed) || 0)}</span>
-                      <span className={muted}> / </span>
-                      <span style={{ color: '#A16207' }}>{formatCount(Number(row.initiated) || 0)}</span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </>
-        )}
-      </div>
-      <div className="mb-2 grid grid-cols-2 gap-1">
-        {SANITY_GROUPS.map((group) => {
-          const count = items.filter((scenario) => group.test.test(`${scenario.name} ${scenario.description || ''}`)).length;
-          return (
-            <div key={group.label} className={`rounded-md px-2 py-1 text-[11px] ${dark ? 'bg-slate-950' : 'bg-slate-50'}`} title={count ? `${count} matching checks` : 'No saved check uses this name'}>
-              <span className="font-bold">{group.label}</span>
-              <span className={`ml-1 tabular-nums ${count ? (dark ? 'text-rose-200' : 'text-rose-700') : muted}`}>{count}</span>
-            </div>
-          );
-        })}
-      </div>
-      <div className="max-h-48 space-y-1 overflow-auto">
-        {items.length === 0 ? <div className={`text-xs ${muted}`}>No SANITY check in this filter.</div> : items.map((scenario) => {
-          const count = scenarioCount(scenario) || 0;
-          const before = baseline[scenario.id];
-          const delta = before == null ? null : count - before;
-          const change = before ? Math.round((delta! / before) * 100) : null;
-          const band = gradeScenario(scenario);
-          return (
-            <button key={scenario.id} type="button" className="flex w-full items-center justify-between gap-2 text-left text-xs" onClick={() => onOpen(scenario)} title="Open the records for this sanity check">
-              <span className="truncate font-semibold">{scenario.name}</span>
-              <span className={`shrink-0 font-bold tabular-nums ${bandClass(band, dark)}`}>
-                {count.toLocaleString()}
-                {delta == null ? '' : ` ${delta > 0 ? '↑' : delta < 0 ? '↓' : '·'}${Math.abs(delta).toLocaleString()}`}
-                {change == null ? '' : ` (${change}%)`}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      {flowError && !flowRows.length ? <div className="text-[11px] text-rose-700">{flowError}</div> : !flowReady ? <div className={`text-[11px] ${muted}`}>Reading the window…</div> : (
+        <>
+          <div className="mb-2 flex flex-wrap gap-x-2 text-[10px] font-semibold leading-tight">
+            <span style={{ color: '#047857' }}>Completed {formatCount(flow.completed + flow.softSuccess)}</span>
+            <span style={{ color: '#B91C1C' }}>Failed {formatCount(flow.failed)}</span>
+            <span style={{ color: '#A16207' }}>Initiated {formatCount(flow.initiated)}</span>
+          </div>
+          <div className="mb-2 flex flex-wrap gap-x-2 text-[10px] font-semibold leading-tight">
+            <span style={{ color: '#4F46E5' }}>Profile active {formatCount(flow.profileActive)}</span>
+            <span style={{ color: '#7C3AED' }}>Profile close {formatCount(flow.profileClose)}</span>
+            <span style={{ color: '#0284C7' }}>PTP bulk {formatCount(flow.ptpBulk)}</span>
+          </div>
+          <div className="max-h-64 space-y-0.5 overflow-auto">
+            {flowLines.length === 0 ? <div className={`text-xs ${muted}`}>No rows in this window.</div> : flowLines.map((row) => {
+              const completed = (Number(row.completed) || 0) + (Number(row.softSuccess) || 0);
+              const failed = Number(row.failed) || 0;
+              const initiated = Number(row.initiated) || 0;
+              return (
+                <div key={`${row.action}-${row.lob}-${row.lobName}`} className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                  <span className="truncate">{`${row.action || 'Order'} · ${row.lobName || row.lob || 'LOB'}`}</span>
+                  <span className="shrink-0 tabular-nums">
+                    <span style={{ color: '#047857' }}>{formatCount(completed)}</span>
+                    <span className={muted}> · </span>
+                    <span style={{ color: '#B91C1C' }}>{formatCount(failed)}</span>
+                    <span className={muted}> / </span>
+                    <span style={{ color: '#A16207' }}>{formatCount(initiated)}</span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </section>
   );
 }
