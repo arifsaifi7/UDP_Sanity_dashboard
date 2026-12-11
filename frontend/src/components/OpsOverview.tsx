@@ -14,7 +14,7 @@ import api from '../lib/api';
 import type { Scenario } from '../lib/types';
 import { gradeScenario, nocBrief, tallyBands } from './CategoryVisibility';
 import RecordsWindow from './RecordsWindow';
-import { isOrderScenario, isPipScenario, isSanityScenario, normCategory, OpsDetailTable, PipHealth, ProvisioningRecovery, SanityHealth } from './OpsWidgets';
+import { anomalyGroup, isOrderScenario, isPipScenario, isSanityScenario, normCategory, AnomalyHealth, OpsDetailTable, PipHealth, ProvisioningRecovery, SanityHealth } from './OpsWidgets';
 
 const OpsCharts = lazy(() => import('./OpsCharts'));
 
@@ -276,7 +276,7 @@ export default function OpsOverview({
 
   const recent = shownAlerts.slice(0, 6);
   const nocScenarios = useMemo(
-    () => visible.filter((scenario) => isNocAlertCategory(scenario.category)),
+    () => visible.filter((scenario) => isNocAlertCategory(scenario.category) && !anomalyGroup(scenario)),
     [visible]
   );
   const brief = useMemo(() => nocBrief(nocScenarios), [nocScenarios]);
@@ -459,7 +459,7 @@ export default function OpsOverview({
         </article>
       </div>
 
-      <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-5">
+      <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
       <div id="ops-overall" className={mark('ops-overall')}>
         <Suspense fallback={<div className={`h-64 animate-pulse rounded-xl border ${panel}`} />}>
           <OpsCharts scenarios={visible} dark={dark} panel={panel} muted={muted} />
@@ -468,9 +468,9 @@ export default function OpsOverview({
       <div id="ops-noc" className={`rounded-xl border p-3 ${panel} ${mark('ops-noc')}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-sm font-bold leading-tight">Active NOC Alerts</div>
+            <div className="text-sm font-bold leading-tight">Anomaly detection</div>
             <div className={`text-xs ${muted}`}>
-              {nocScenarios.length === 0 ? 'No NOC alert check is loaded' : brief.healthPct == null ? 'No graded NOC alert yet' : `${brief.healthPct}% of graded NOC alerts are healthy`}
+              {nocScenarios.length === 0 ? 'No anomaly check is loaded' : brief.healthPct == null ? 'No graded anomaly check yet' : `${brief.healthPct}% of graded anomaly checks are healthy`}
               {' · '}
               Oldest result {brief.oldestLabel}
             </div>
@@ -525,7 +525,7 @@ export default function OpsOverview({
           {' · '}
           Fresh {brief.buckets.fresh} · 5–15 min {brief.buckets.recent} · 15–60 min {brief.buckets.ageing} · over 1 hr {brief.buckets.stale}
         </div>
-        {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No NOC alert check is loaded.</div> : (
+        {categoryBrief.length === 0 ? <div className={`text-[11px] ${muted}`}>No anomaly check is loaded.</div> : (
           <div className="grid max-h-64 gap-2 overflow-y-auto">
             {categoryBrief.map((row) => {
               const total = row.healthy + row.warning + row.critical + row.ungraded || 1;
@@ -555,9 +555,6 @@ export default function OpsOverview({
             })}
           </div>
         )}
-      </div>
-      <div id="ops-pip" className={mark('ops-pip')}>
-        <PipHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
       </div>
       <div id="ops-sanity" className={mark('ops-sanity')}>
         <SanityHealth scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} refreshKey={refreshKey} onOpen={openRecords} />
@@ -595,8 +592,19 @@ export default function OpsOverview({
       </section>
       </div>
 
-      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2 xl:grid-cols-4">
-        <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
+      <div className="mt-3 grid items-start gap-2 md:grid-cols-2 xl:grid-cols-4">
+        <div id="ops-pip" className={mark('ops-pip')}>
+          <PipHealth title="Unbarring/Resumption Order PIP" side="restore" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+        </div>
+        <div id="ops-pip-barring" className={mark('ops-pip-barring')}>
+          <PipHealth title="Barring/Suspension Order PIP" side="restrict" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+        </div>
+        <div id="ops-anomaly-restore" className={mark('ops-anomaly-restore')}>
+          <AnomalyHealth title="Unbarring/Resumption Anomaly detection" source="Payment received order not created" side="restore" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+        </div>
+        <div id="ops-anomaly-restrict" className={mark('ops-anomaly-restrict')}>
+          <AnomalyHealth title="Barring/Suspension Anomaly detection" source="BARRING DUE" side="restrict" scenarios={visible} dark={dark} muted={muted} panel={panel} query={checkQuery} onOpen={openRecords} />
+        </div>
       </div>
 
       <OpsDetailTable scenarios={visible} dark={dark} muted={muted} panel={panel} onOpen={openRecords} />
@@ -632,6 +640,10 @@ export default function OpsOverview({
             {notes.map((line) => <li key={line}>{line}</li>)}
           </ul>
         </div>
+      </div>
+
+      <div className="mt-3 grid grid-cols-1 items-stretch gap-2 md:grid-cols-2 xl:grid-cols-4">
+        <ProvisioningRecovery scenarios={scenarios} dark={dark} muted={muted} panel={panel} query="" onOpen={openRecords} />
       </div>
 
       <div className="mt-3 flex flex-wrap gap-2">

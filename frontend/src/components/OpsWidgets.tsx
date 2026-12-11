@@ -19,6 +19,48 @@ export function isPipScenario(scenario: Scenario) {
   return /\bpip\b|provisioning in progress/i.test(`${scenario.name || ''} ${scenario.check_heading || ''}`);
 }
 
+const PAYMENT_RECEIVED_NAMES = [
+  'Barring BLACK',
+  'Barring Mobility',
+  'Barring Telemedia',
+  'Resumption BLACK',
+  'Resumption Mobility',
+  'Resumption Telemedia',
+  'Unbarring BLACK',
+  'Unbarring Mobility',
+  'Unbarring Telemedia',
+];
+
+function cleanLabel(value?: string | null) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+function hasPhrase(text: string, phrase: string) {
+  return new RegExp(`(?:^|[^a-z])${phrase}(?:$|[^a-z])`, 'i').test(text);
+}
+
+export type OrderSide = 'restore' | 'restrict';
+
+export function pipSide(scenario: Scenario): OrderSide {
+  const text = `${scenario.name || ''} ${scenario.status_row || ''}`;
+  if (/unbarr|resum/i.test(text)) return 'restore';
+  if (/suspen|\bbarr/i.test(text)) return 'restrict';
+  return 'restore';
+}
+
+export function anomalyGroup(scenario: Scenario): OrderSide | null {
+  if (isPipScenario(scenario) || isSanityScenario(scenario) || recoverySide(scenario)) return null;
+  const heading = cleanLabel(scenario.check_heading);
+  const name = cleanLabel(scenario.name);
+  if (hasPhrase(heading, 'barring due')) return 'restrict';
+  if (hasPhrase(heading, 'payment received order not created')) return 'restore';
+  if (heading) return null;
+  if (hasPhrase(name, 'barring due')) return 'restrict';
+  if (hasPhrase(name, 'payment received order not created')) return 'restore';
+  if (PAYMENT_RECEIVED_NAMES.some((item) => item.toLowerCase() === name.toLowerCase())) return 'restore';
+  return null;
+}
+
 export function isSanityScenario(scenario: Scenario) {
   return /^sanity$/i.test(normCategory(scenario.category));
 }
@@ -210,6 +252,8 @@ export function PipHealth({
   panel,
   query,
   onOpen,
+  title = 'Pending order (PIP)',
+  side,
 }: {
   scenarios: Scenario[];
   dark: boolean;
@@ -217,9 +261,15 @@ export function PipHealth({
   panel: string;
   query: string;
   onOpen: (scenario: Scenario) => void;
+  title?: string;
+  side?: OrderSide;
 }) {
   const needle = query.trim().toLowerCase();
-  const items = scenarios.filter((scenario) => isPipScenario(scenario) && (!needle || `${scenario.name} ${scenario.lob || ''} ${scenario.category || ''}`.toLowerCase().includes(needle)));
+  const items = scenarios.filter((scenario) => {
+    if (!isPipScenario(scenario) || (side && pipSide(scenario) !== side)) return false;
+    if (!needle) return true;
+    return `${scenario.name} ${scenario.lob || ''} ${scenario.category || ''}`.toLowerCase().includes(needle);
+  });
   const ages = useMemo(() => {
     const buckets = AGE_BANDS.map((band) => ({ ...band, count: 0 }));
     let seen = false;
@@ -240,12 +290,12 @@ export function PipHealth({
     <section className={`rounded-xl border p-3 ${panel}`}>
       <div className="mb-2 flex items-start justify-between gap-2">
         <div>
-          <div className="text-sm font-bold leading-tight">Pending order (PIP)</div>
+          <div className="text-sm font-bold leading-tight">{title}</div>
           <div className={`text-xs ${muted}`}>{items.length} checks · {total.toLocaleString()} from the saved counts</div>
         </div>
         <ExportButton
           dark={dark}
-          onClick={() => downloadCsv('pip-checks.csv', ['check', 'category', 'grade', 'count', 'result_age'], items.map((scenario) => [scenario.name, scenario.category || '', gradeScenario(scenario), scenarioCount(scenario) ?? '', ageLabel(resultAgeMin(scenario))]))}
+          onClick={() => downloadCsv(`${side || 'pip'}-checks.csv`, ['check', 'category', 'grade', 'count', 'result_age'], items.map((scenario) => [scenario.name, scenario.category || '', gradeScenario(scenario), scenarioCount(scenario) ?? '', ageLabel(resultAgeMin(scenario))]))}
         />
       </div>
       {ages ? (
@@ -263,12 +313,78 @@ export function PipHealth({
         </div>
       ) : <div className={`mb-2 text-xs ${muted}`}>Age bands appear when a PIP result includes an age-in-minutes column. Until then each check uses its threshold color.</div>}
       <div className="max-h-56 space-y-1.5 overflow-auto">
-        {items.length === 0 ? <div className={`text-xs ${muted}`}>No PIP check in this filter.</div> : items.map((scenario) => {
+        {items.length === 0 ? <div className={`text-xs ${muted}`}>{side === 'restrict' ? 'No barring or suspension PIP check in this filter.' : side === 'restore' ? 'No unbarring or resumption PIP check in this filter.' : 'No PIP check in this filter.'}</div> : items.map((scenario) => {
           const count = scenarioCount(scenario) || 0;
           const share = total ? Math.round((count / total) * 100) : 0;
           const band = gradeScenario(scenario);
           return (
             <button key={scenario.id} type="button" className="block w-full text-left" onClick={() => onOpen(scenario)} title="Open the records for this PIP check">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-semibold">{scenario.name}</span>
+                <span className={`shrink-0 font-bold tabular-nums ${bandClass(band, dark)}`}>{count.toLocaleString()} · {share}%</span>
+              </div>
+              <div className={`mt-0.5 h-1.5 overflow-hidden rounded-full ${dark ? 'bg-slate-700' : 'bg-slate-200'}`}>
+                <div className="h-full rounded-full" style={{ width: `${Math.max(share, count ? 4 : 0)}%`, background: band === 'critical' ? '#e11d48' : band === 'warning' ? '#d97706' : band === 'healthy' ? '#059669' : '#64748b' }} />
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export function AnomalyHealth({
+  scenarios,
+  dark,
+  muted,
+  panel,
+  query,
+  onOpen,
+  title,
+  source,
+  side,
+}: {
+  scenarios: Scenario[];
+  dark: boolean;
+  muted: string;
+  panel: string;
+  query: string;
+  onOpen: (scenario: Scenario) => void;
+  title: string;
+  source: string;
+  side: OrderSide;
+}) {
+  const needle = query.trim().toLowerCase();
+  const items = scenarios.filter((scenario) => {
+    if (anomalyGroup(scenario) !== side) return false;
+    if (!needle) return true;
+    return `${scenario.name} ${scenario.check_heading || ''} ${scenario.category || ''}`.toLowerCase().includes(needle);
+  });
+  const total = items.reduce((sum, scenario) => sum + (scenarioCount(scenario) || 0), 0);
+  const empty = side === 'restore'
+    ? 'No unbarring or resumption anomaly check in this filter.'
+    : 'No barring or suspension anomaly check in this filter.';
+
+  return (
+    <section className={`rounded-xl border p-3 ${panel}`}>
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-bold leading-tight">{title}</div>
+          <div className={`text-xs ${muted}`}>{source} · {items.length} checks · {total.toLocaleString()} from the saved counts</div>
+        </div>
+        <ExportButton
+          dark={dark}
+          onClick={() => downloadCsv(`${side}-anomaly.csv`, ['check', 'heading', 'category', 'grade', 'count'], items.map((scenario) => [scenario.name, scenario.check_heading || source, scenario.category || '', gradeScenario(scenario), scenarioCount(scenario) ?? '']))}
+        />
+      </div>
+      <div className="max-h-56 space-y-1.5 overflow-auto">
+        {items.length === 0 ? <div className={`text-xs ${muted}`}>{empty}</div> : items.map((scenario) => {
+          const count = scenarioCount(scenario) || 0;
+          const share = total ? Math.round((count / total) * 100) : 0;
+          const band = gradeScenario(scenario);
+          return (
+            <button key={scenario.id} type="button" className="block w-full text-left" onClick={() => onOpen(scenario)} title="Open the records for this anomaly check">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="truncate font-semibold">{scenario.name}</span>
                 <span className={`shrink-0 font-bold tabular-nums ${bandClass(band, dark)}`}>{count.toLocaleString()} · {share}%</span>
