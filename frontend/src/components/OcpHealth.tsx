@@ -78,29 +78,41 @@ function count(value?: number | null) {
   return value == null ? '—' : value.toLocaleString('en-IN');
 }
 
-function tone(value?: number | null, warn = 70, crit = 85) {
-  if (value == null) return 'text-slate-900';
-  if (value >= crit) return 'text-rose-700';
-  if (value >= warn) return 'text-amber-800';
-  return 'text-emerald-700';
+type Band = 'healthy' | 'warning' | 'critical' | 'ungraded';
+
+const BAND_LABEL: Record<Band, string> = {
+  healthy: 'Healthy',
+  warning: 'Warning',
+  critical: 'Critical',
+  ungraded: 'Not graded',
+};
+
+const BAND_COLOR: Record<Band, string> = {
+  healthy: '#059669',
+  warning: '#d97706',
+  critical: '#e11d48',
+  ungraded: '#94a3b8',
+};
+
+const BAND_BADGE: Record<Band, string> = {
+  healthy: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  warning: 'border-amber-200 bg-amber-50 text-amber-800',
+  critical: 'border-rose-200 bg-rose-50 text-rose-700',
+  ungraded: 'border-slate-200 bg-slate-50 text-slate-500',
+};
+
+function healthBand(health?: number | null, failed?: number | null, notReady?: number | null): Band {
+  if (health == null && failed == null && notReady == null) return 'ungraded';
+  if ((failed || 0) > 0 || (health != null && health < 70)) return 'critical';
+  if ((notReady || 0) > 0 || (health != null && health < 85)) return 'warning';
+  return 'healthy';
 }
 
-function wash(className: string) {
-  if (className.includes('rose')) return 'border-rose-200 bg-rose-50';
-  if (className.includes('amber')) return 'border-amber-200 bg-amber-50';
-  return className.includes('emerald') ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-white';
-}
-
-function countTone(value?: number | null) {
-  if (value == null) return 'text-slate-900';
-  if (value > 0) return 'text-rose-700';
-  return 'text-emerald-700';
-}
-
-function warnTone(value?: number | null) {
-  if (value == null) return 'text-slate-900';
-  if (value > 0) return 'text-amber-800';
-  return 'text-emerald-700';
+function loadBand(value?: number | null, warn = 70, crit = 85): Band {
+  if (value == null) return 'ungraded';
+  if (value >= crit) return 'critical';
+  if (value >= warn) return 'warning';
+  return 'healthy';
 }
 
 export default function OcpHealth({ refreshKey }: { refreshKey: number }) {
@@ -162,15 +174,26 @@ export default function OcpHealth({ refreshKey }: { refreshKey: number }) {
 
   const overall = data?.overall;
   const clusters = data?.clusters || [];
+  const summaryBand = healthBand(overall?.healthPct, overall?.failed, overall?.notReady);
 
   return (
-    <div className="space-y-4">
-      <div className="card p-4">
-        <div className="text-base font-bold text-slate-900">OpenShift OCP Health</div>
-        <div className="text-xs text-slate-500">
-          UDP project on N1 and N2
-          {data?.fetchedAt ? ` · ${new Date(data.fetchedAt).toLocaleTimeString()}` : ''}
-          {data?.restartThreshold ? ` · restart warning after ${data.restartThreshold}` : ''}
+    <div className="space-y-3">
+      <div className="card px-4 py-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Executive summary</div>
+            <div className="text-sm font-semibold text-slate-900">OpenShift OCP Health</div>
+            <div className="text-xs text-slate-500">
+              {overall?.healthPct == null ? 'No graded cluster yet' : `${Math.round(overall.healthPct)}% of pods are running`}
+              {' · '}
+              Highest <span className={`rounded-full border px-1.5 py-0.5 text-[11px] font-semibold ${BAND_BADGE[summaryBand]}`}>{BAND_LABEL[summaryBand]}</span>
+              {' · '}
+              UDP project on N1 and N2
+              {data?.fetchedAt ? ` · ${new Date(data.fetchedAt).toLocaleTimeString()}` : ''}
+              {data?.restartThreshold ? ` · restart warning after ${data.restartThreshold}` : ''}
+            </div>
+          </div>
+          <PodMix running={overall?.running} notReady={overall?.notReady} failed={overall?.failed} />
         </div>
         {data?.error ? <div className="mt-2 text-sm text-rose-700">{data.error}</div> : null}
         {data?.needsLogin ? (
@@ -210,25 +233,22 @@ export default function OcpHealth({ refreshKey }: { refreshKey: number }) {
             </div>
           </form>
         ) : null}
-        <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
-          <Tile label="Health" value={pct(overall?.healthPct)} className={tone(overall?.healthPct == null ? null : 100 - overall.healthPct, 15, 30)} />
-          <Tile label="Pods" value={overall?.total == null ? '—' : `${count(overall.running)}/${count(overall.total)}`} className="text-slate-900" />
-          <Tile label="Not ready" value={count(overall?.notReady)} className={warnTone(overall?.notReady)} />
-          <Tile label="Failed" value={count(overall?.failed)} className={countTone(overall?.failed)} />
-          <Tile label="Restarts" value={count(overall?.restarts)} className={warnTone(overall?.restarts)} />
-          <Tile label="CPU" value={pct(overall?.cpuPct)} className={tone(overall?.cpuPct)} />
-          <Tile label="Memory" value={pct(overall?.memoryPct)} className={tone(overall?.memoryPct)} />
-          <Tile label="Storage" value={pct(overall?.storagePct)} className={tone(overall?.storagePct, 75, 90)} />
-        </div>
-        <PodMix running={overall?.running} notReady={overall?.notReady} failed={overall?.failed} />
-        <div className="mt-2 text-xs font-semibold text-slate-600">
-          Nodes ready <span className="text-emerald-700">{count(overall?.readyNodes)}</span>
-          {' · '}not ready <span className={warnTone(overall?.notReadyNodes)}>{count(overall?.notReadyNodes)}</span>
-          {' · '}risk <span className={tone(overall?.riskScore, 25, 50)}>{count(overall?.riskScore)}</span>
+        <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <Tile label="Health" value={pct(overall?.healthPct)} hint={BAND_LABEL[summaryBand]} />
+          <Tile label="Pods" value={overall?.total == null ? '—' : `${count(overall.running)}/${count(overall.total)}`} hint="Running of total" />
+          <Tile label="Not ready" value={count(overall?.notReady)} hint={(overall?.notReady || 0) > 0 ? 'Pods waiting' : 'None'} />
+          <Tile label="Failed" value={count(overall?.failed)} hint={(overall?.failed || 0) > 0 ? 'Needs review' : 'None'} />
+          <Tile label="Restarts" value={count(overall?.restarts)} hint={data?.restartThreshold ? `Warning after ${data.restartThreshold}` : 'Pod restarts'} />
+          <Tile label="CPU" value={pct(overall?.cpuPct)} hint={BAND_LABEL[loadBand(overall?.cpuPct)]} />
+          <Tile label="Memory" value={pct(overall?.memoryPct)} hint={BAND_LABEL[loadBand(overall?.memoryPct)]} />
+          <Tile label="Storage" value={pct(overall?.storagePct)} hint={BAND_LABEL[loadBand(overall?.storagePct, 75, 90)]} />
+          <Tile label="Nodes ready" value={count(overall?.readyNodes)} hint="Ready nodes" />
+          <Tile label="Nodes not ready" value={count(overall?.notReadyNodes)} hint={(overall?.notReadyNodes || 0) > 0 ? 'Needs review' : 'None'} />
+          <Tile label="Risk" value={count(overall?.riskScore)} hint={BAND_LABEL[loadBand(overall?.riskScore, 25, 50)]} />
         </div>
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-3 xl:grid-cols-2">
         {clusters.map((cluster) => <ClusterCard key={cluster.id} cluster={cluster} />)}
         {!clusters.length && !data?.error ? <div className="text-xs text-slate-500">Waiting for the cluster summary.</div> : null}
       </div>
@@ -236,85 +256,103 @@ export default function OcpHealth({ refreshKey }: { refreshKey: number }) {
   );
 }
 
-function Tile({ label, value, className = 'text-slate-900' }: { label: string; value: string; className?: string }) {
+function Tile({ label, value, hint }: { label: string; value: string; hint: string }) {
   return (
-    <div className={`rounded-lg border px-3 py-2 ${wash(className)}`}>
-      <div className="text-[11px] font-bold text-slate-500">{label}</div>
-      <div className={`text-lg font-bold tabular-nums ${className}`}>{value}</div>
+    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{label}</div>
+      <div className="text-xl font-bold leading-tight text-slate-900">{value}</div>
+      <div className="truncate text-[11px] text-slate-500">{hint}</div>
     </div>
   );
 }
 
 function PodMix({ running, notReady, failed }: { running?: number | null; notReady?: number | null; failed?: number | null }) {
   const parts = [
-    { key: 'running', label: 'Running', value: Math.max(0, Number(running) || 0), color: '#10B981', text: '#FFFFFF' },
-    { key: 'notReady', label: 'Not ready', value: Math.max(0, Number(notReady) || 0), color: '#FACC15', text: '#000000' },
-    { key: 'failed', label: 'Failed', value: Math.max(0, Number(failed) || 0), color: '#EF4444', text: '#FFFFFF' },
+    { key: 'running', label: 'Running', value: Math.max(0, Number(running) || 0), color: BAND_COLOR.healthy },
+    { key: 'notReady', label: 'Not ready', value: Math.max(0, Number(notReady) || 0), color: BAND_COLOR.warning },
+    { key: 'failed', label: 'Failed', value: Math.max(0, Number(failed) || 0), color: BAND_COLOR.critical },
   ];
   const total = parts.reduce((sum, part) => sum + part.value, 0);
-  if (!total) return null;
   return (
-    <div className="mt-3">
-      <div className="mb-1 flex flex-wrap gap-x-4 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+    <div className="min-w-[180px] flex-1">
+      <div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
         {parts.map((part) => (
           <span key={part.key} className="inline-flex items-center gap-1.5">
-            <span className="h-3 w-5 rounded-full" style={{ background: part.color }} />
+            <span className="h-2 w-2 rounded-full" style={{ background: part.color }} />
             {part.label}
           </span>
         ))}
       </div>
-      <div className="flex h-5 w-full overflow-hidden rounded-full bg-slate-200" title={parts.map((part) => `${part.label} ${part.value}`).join(' · ')}>
-        {parts.filter((part) => part.value > 0).map((part, index) => (
-          <div
-            key={part.key}
-            className="flex items-center justify-center text-[13px] font-bold leading-none"
-            style={{ flex: `${part.value} 1 0%`, minWidth: 6, background: part.color, color: part.text, borderLeft: index > 0 ? '2px solid #FFFFFF' : undefined }}
-          >
-            {part.value / total >= 0.08 ? part.value.toLocaleString('en-IN') : ''}
-          </div>
-        ))}
+      <div className="flex h-2.5 overflow-hidden rounded-full bg-slate-100" title={parts.map((part) => `${part.label} ${part.value}`).join(' · ')}>
+        {total ? parts.filter((part) => part.value > 0).map((part) => (
+          <div key={part.key} style={{ width: `${(part.value / total) * 100}%`, background: part.color }} />
+        )) : null}
+      </div>
+    </div>
+  );
+}
+
+function Meter({ label, value, band }: { label: string; value?: number | null; band: Band }) {
+  const width = value == null ? 0 : Math.max(0, Math.min(100, value));
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+        <span className="truncate">{label}</span>
+        <span className="font-semibold text-slate-900">{pct(value)}</span>
+      </div>
+      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100">
+        <div className="h-full rounded-full" style={{ width: `${width}%`, background: BAND_COLOR[band] }} />
       </div>
     </div>
   );
 }
 
 function ClusterCard({ cluster }: { cluster: Cluster }) {
+  const band = cluster.error ? 'critical' : healthBand(cluster.healthPct, cluster.failed, cluster.notReady);
   return (
-    <section className="card space-y-3 p-4">
-      <div className="flex items-start justify-between gap-2">
+    <section className="card overflow-hidden">
+      <div className="flex flex-wrap items-end justify-between gap-3 px-4 py-3">
         <div>
-          <div className="text-sm font-bold text-slate-900">{cluster.short || cluster.id}</div>
-          <div className="text-xs text-slate-500">{cluster.label || 'UDP project'}</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Node</div>
+          <div className="text-sm font-semibold text-slate-900">{cluster.short || cluster.id}</div>
+          <div className="text-xs text-slate-500">
+            {cluster.healthPct == null ? 'No graded pods yet' : `${Math.round(cluster.healthPct)}% of pods are running`}
+            {' · '}
+            {cluster.label || 'UDP project'}
+          </div>
         </div>
-        <div className={`rounded-full border px-3 py-1 text-xl font-bold tabular-nums ${wash(tone(cluster.healthPct == null ? null : 100 - (cluster.healthPct || 0), 15, 30))} ${tone(cluster.healthPct == null ? null : 100 - (cluster.healthPct || 0), 15, 30)}`}>{pct(cluster.healthPct)}</div>
+        <span className={`rounded-full border px-1.5 py-0.5 text-[11px] font-semibold ${BAND_BADGE[band]}`}>{BAND_LABEL[band]}</span>
       </div>
+      <div className="space-y-3 px-4 pb-4">
       {cluster.error ? <div className="text-sm text-rose-700">{cluster.error}</div> : null}
       <PodMix running={cluster.running} notReady={cluster.notReady} failed={cluster.failed} />
       <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
-        <Tile label="Running" value={cluster.total == null ? '—' : `${count(cluster.running)}/${count(cluster.total)}`} className="text-emerald-700" />
-        <Tile label="Not ready" value={count(cluster.notReady)} className={warnTone(cluster.notReady)} />
-        <Tile label="Failed pods" value={count(cluster.failed)} className={countTone(cluster.failed)} />
-        <Tile label="Restarts" value={count(cluster.restarts)} className={warnTone(cluster.restarts)} />
-        <Tile label="CPU" value={pct(cluster.cpuPct)} className={tone(cluster.cpuPct)} />
-        <Tile label="Memory" value={pct(cluster.memoryPct)} className={tone(cluster.memoryPct)} />
-        <Tile label="Storage" value={pct(cluster.storagePct)} className={tone(cluster.storagePct, 75, 90)} />
-        <Tile label="Nodes" value={cluster.readyNodes == null ? '—' : `${count(cluster.readyNodes)} ready`} className="text-emerald-700" />
-        <Tile label="Risk" value={count(cluster.riskScore)} className={tone(cluster.riskScore, 25, 50)} />
+        <Tile label="Running" value={cluster.total == null ? '—' : `${count(cluster.running)}/${count(cluster.total)}`} hint="Running of total" />
+        <Tile label="Not ready" value={count(cluster.notReady)} hint={(cluster.notReady || 0) > 0 ? 'Pods waiting' : 'None'} />
+        <Tile label="Failed pods" value={count(cluster.failed)} hint={(cluster.failed || 0) > 0 ? 'Needs review' : 'None'} />
+        <Tile label="Restarts" value={count(cluster.restarts)} hint={(cluster.restarts || 0) > 0 ? 'Near the line' : 'None'} />
+        <Tile label="Nodes" value={cluster.readyNodes == null ? '—' : `${count(cluster.readyNodes)} ready`} hint={`${count(cluster.notReadyNodes)} not ready`} />
+        <Tile label="Risk" value={count(cluster.riskScore)} hint={BAND_LABEL[loadBand(cluster.riskScore, 25, 50)]} />
+        <Tile label="Warning services" value={count(cluster.warningServices)} hint={(cluster.warningServices || 0) > 0 ? 'Near the line' : 'None'} />
+        <Tile label="Critical services" value={count(cluster.criticalServices)} hint={(cluster.criticalServices || 0) > 0 ? 'Needs review' : 'None'} />
       </div>
-      <div className="text-xs font-semibold text-slate-600">
-        Not ready nodes <span className={warnTone(cluster.notReadyNodes)}>{count(cluster.notReadyNodes)}</span>
-        {' · '}warning services <span className={warnTone(cluster.warningServices)}>{count(cluster.warningServices)}</span>
-        {' · '}critical services <span className={countTone(cluster.criticalServices)}>{count(cluster.criticalServices)}</span>
+      <div className="space-y-1.5">
+        <Meter label="CPU" value={cluster.cpuPct} band={loadBand(cluster.cpuPct)} />
+        <Meter label="Memory" value={cluster.memoryPct} band={loadBand(cluster.memoryPct)} />
+        <Meter label="Storage" value={cluster.storagePct} band={loadBand(cluster.storagePct, 75, 90)} />
       </div>
       {(cluster.alerts || []).length ? (
-        <div className="flex flex-wrap gap-1">
-          {cluster.alerts!.map((alert) => <span key={alert} className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-800">{alert}</span>)}
+        <div className="grid gap-2">
+          {cluster.alerts!.map((alert) => (
+            <div key={alert} className="rounded-lg border border-rose-100 bg-rose-50/60 px-3 py-2 text-sm font-semibold text-slate-900">{alert}</div>
+          ))}
         </div>
       ) : null}
       <PodTable title="Warning and critical services" empty="No warning or critical service in udp." columns={['Service', 'Kind', 'Ready', 'State', 'Reason']} rows={(cluster.services || []).map((row) => [row.name || '', row.kind || '', `${row.ready ?? '—'}/${row.desired ?? '—'}`, row.state || '', row.reason || ''])} />
       <PodTable title="Failed pods" empty="No failed pods." columns={['Pod', 'Phase', 'Restarts']} rows={(cluster.failedPods || []).map((row) => [row.name || '', row.phase || '', String(row.restarts ?? 0)])} />
       <PodTable title="High restart pods" empty="No pod is over the restart threshold." columns={['Pod', 'Restarts', 'CPU', 'Memory Mi']} rows={(cluster.highRestartPods || []).map((row) => [row.name || '', String(row.restarts ?? 0), row.cpu == null ? '—' : String(row.cpu), row.memoryMi == null ? '—' : String(row.memoryMi)])} />
       <PodTable title="Resource hotspots" empty="No pod metrics in this sweep." columns={['Pod', 'CPU', 'Memory Mi', 'Restarts']} rows={(cluster.hotspots || []).map((row) => [row.name || '', row.cpu == null ? '—' : String(row.cpu), row.memoryMi == null ? '—' : String(row.memoryMi), String(row.restarts ?? 0)])} />
+      </div>
     </section>
   );
 }
@@ -322,22 +360,22 @@ function ClusterCard({ cluster }: { cluster: Cluster }) {
 function PodTable({ title, empty, columns, rows }: { title: string; empty: string; columns: string[]; rows: string[][] }) {
   return (
     <div>
-      <div className="mb-1 text-xs font-bold text-slate-800">{title}</div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{title}</div>
       {rows.length === 0 ? <div className="text-xs text-slate-500">{empty}</div> : (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
-              <tr className="text-[10px] uppercase tracking-wide text-slate-400">
-                {columns.map((column) => <th key={column} className="px-2 py-1 font-bold">{column}</th>)}
+              <tr className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                {columns.map((column) => <th key={column} className="px-2 py-1">{column}</th>)}
               </tr>
             </thead>
             <tbody>
               {rows.map((row, index) => {
                 const text = row.join(' ').toLowerCase();
-                const band = text.includes('critical') || text.includes('failed') ? 'bg-rose-50 text-rose-800' : text.includes('warning') ? 'bg-amber-50 text-amber-900' : 'text-slate-800';
+                const band = text.includes('critical') || text.includes('failed') ? 'bg-rose-50/60' : text.includes('warning') ? 'bg-amber-50/70' : '';
                 return (
-                  <tr key={index} className={`border-t border-slate-100 ${band}`}>
-                    {row.map((cell, cellIndex) => <td key={cellIndex} className="max-w-xs truncate px-2 py-1 font-semibold" title={cell}>{cell || '—'}</td>)}
+                  <tr key={index} className={`border-b border-slate-100 last:border-b-0 ${band}`}>
+                    {row.map((cell, cellIndex) => <td key={cellIndex} className="max-w-xs truncate px-2 py-1 text-[13px] font-bold text-slate-800" title={cell}>{cell || '—'}</td>)}
                   </tr>
                 );
               })}
