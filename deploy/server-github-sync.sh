@@ -7,8 +7,8 @@
 # Add a separate line only if you want the sync calls authenticated:
 #   GITHUB_SYNC_TOKEN=<fine-grained token for UDP_Sanity_dashboard, Contents: Read>
 # The Teams token is never sent to the dashboard repository.
-# The page bundle is the server-sync branch. Release-asset downloads return 403
-# through the Airtel proxy, while github.com archive downloads succeed.
+# The page bundle is the server-sync branch tip. Download it by commit id.
+# archive/refs/heads/... returns 404, and the release-asset host returns 403.
 # Solace, backend/.env, github_relay.env, the database, and ffmpeg stay put.
 
 set -u
@@ -153,11 +153,17 @@ bundle_sha() {
 
 apply_sha() {
   local sha="$1"
-  local work archive src backend_deps old packed
+  local work archive src backend_deps old packed tip
   work="$(mktemp -d /tmp/udp-sync.XXXXXX)"
   archive="$work/src.tgz"
+  tip="$(github_get "https://api.github.com/repos/${REPO}/commits/server-sync" | json_field sha || true)"
+  if [ -z "$tip" ]; then
+    log "page bundle commit was not found"
+    rm -rf "$work"
+    return 1
+  fi
   if ! curl --silent --show-error --fail --location --retry 2 --max-time 180 -x "$PROXY" -o "$archive" \
-      "https://github.com/${REPO}/archive/refs/heads/server-sync.tar.gz"; then
+      "https://github.com/${REPO}/archive/${tip}.tar.gz"; then
     log "download of the page bundle failed"
     rm -rf "$work"
     return 1
