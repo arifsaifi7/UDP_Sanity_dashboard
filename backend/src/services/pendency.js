@@ -422,6 +422,40 @@ function withOwner(detail, owner) {
 
 // Pages a detail SELECT. The summary GROUP BY is never wrapped: a row limit
 // there would not make the aggregation faster and would drop counts.
+function isLobType(type) {
+  return /^(CLOB|NCLOB|BLOB|LONG|LONG RAW)$/i.test(String(type || ''));
+}
+
+function remoteProjection(columns) {
+  return (Array.isArray(columns) ? columns : [])
+    .map((column) => {
+      const name = String((column && (column.name || column.COLUMN_NAME)) || '').trim();
+      if (!/^[A-Za-z][A-Za-z0-9_$#]+$/.test(name)) return '';
+      const type = String((column && (column.type || column.DATA_TYPE)) || '').toUpperCase();
+      if (type === 'CLOB' || type === 'NCLOB') return `DBMS_LOB.SUBSTR(${name}, 4000, 1) AS ${name}`;
+      if (type === 'LONG') return `SUBSTR(${name}, 1, 4000) AS ${name}`;
+      if (type === 'BLOB' || type === 'LONG RAW') return `RAWTOHEX(DBMS_LOB.SUBSTR(${name}, 2000, 1)) AS ${name}`;
+      return name;
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
+// A local wrapper around a remote LOB locator raises ORA-65505. Convert the
+// LOB on the database link, in the same SELECT as the remote table, before paging.
+function materializeRemoteLobs(sql, object, columns) {
+  const text = String(sql || '');
+  if (!object || !object.dblink || !object.name || !Array.isArray(columns) || !columns.length) return text;
+  if (!columns.some((column) => isLobType(column && (column.type || column.DATA_TYPE)))) return text;
+  const projection = remoteProjection(columns);
+  if (!projection) return text;
+  const escape = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const owner = object.owner ? `${escape(object.owner)}\\.` : '(?:[A-Za-z][A-Za-z0-9_$#]*\\.)?';
+  const re = new RegExp(`SELECT\\s+\\*\\s+(FROM\\s+${owner}${escape(object.name)}\\s*@${escape(object.dblink)})`, 'i');
+  if (!re.test(text)) return text;
+  return text.replace(re, `SELECT ${projection} $1`);
+}
+
 function pageDetailSql(sql, offset, limit) {
   const text = String(sql || '').trim().replace(/;+\s*$/, '');
   const start = Math.max(0, Math.trunc(Number(offset) || 0));
@@ -534,6 +568,8 @@ module.exports = {
   assertReadQuery,
   detailQuery,
   pageDetailSql,
+  materializeRemoteLobs,
+  remoteProjection,
   actionValues,
   rowKey,
   isCountColumn,

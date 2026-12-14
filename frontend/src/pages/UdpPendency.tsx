@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { Columns3, Download, ListTodo, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Columns3, Copy, Download, ListTodo, Mail, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { resolveAlertEmail } from '../config/alertRecordEmail';
 import api, { requestError } from '../lib/api';
-import { displayValue } from '../lib/istTime';
+import { displayValue, formatIst } from '../lib/istTime';
+import { openOutlookDraft } from '../lib/outlookDraft';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
 import { canChange } from '../lib/access';
@@ -843,6 +845,50 @@ export default function UdpPendency() {
     return task;
   };
 
+  const detailColumns = () => shownColumns(detail?.columns || [], preset, visibleColumns, columnPresets);
+
+  const copyDetail = async () => {
+    const columns = detailColumns();
+    const rows = detail?.rows || [];
+    if (!columns.length || !rows.length) return;
+    const text = [columns.join('\t'), ...rows.map((row) => columns.map((column) => displayValue(row[column])).join('\t'))].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success('Copied');
+    } catch {
+      toast.error('Could not copy');
+    }
+  };
+
+  const emailDetail = () => {
+    const columns = detail?.columns || [];
+    const rows = detail?.rows || [];
+    if (!columns.length || !rows.length) return;
+    const count = (remarkTotal != null ? remarkTotal : rows.length).toLocaleString('en-IN');
+    const message = resolveAlertEmail('UDP Pendency', {
+      category: 'UDP Pendency',
+      check: report?.name || 'UDP Pendency',
+      alertType: detailKey || 'Remark',
+      severity: remarkTotal && remarkTotal > 0 ? 'Warning' : 'Not graded',
+      count,
+      errorDetails: detailKey ? `REMARKS = ${detailKey}` : 'No remark text',
+      timestamp: formatIst(new Date()),
+      scope: `${rows.length.toLocaleString('en-IN')} order row(s) are attached.`,
+      filter: ownerFilter === 'ALL' ? 'None' : `Owner: ${ownerFilter}`,
+    });
+    const fileName = message.csvFileName.toLowerCase().endsWith('.csv') ? message.csvFileName : `${message.csvFileName}.csv`;
+    const lines = [columns.map((column) => csvCell(column)).join(',')];
+    rows.forEach((row) => lines.push(columns.map((column) => csvCell(row[column])).join(',')));
+    openOutlookDraft({
+      to: message.to,
+      cc: message.cc,
+      subject: message.subject,
+      html: message.bodyHtml,
+      attachment: message.attachCsv ? { fileName, content: `\uFEFF${lines.join('\r\n')}` } : undefined,
+    });
+    toast.success('Outlook draft is ready. Open it, review the message, then send.');
+  };
+
   const downloadRemark = async () => {
     if (!report || !remarkColumn || detailValueRef.current === undefined || downloading) return;
     setDownloading(true);
@@ -1247,6 +1293,12 @@ export default function UdpPendency() {
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <button type="button" className="btn-secondary" disabled={!detail?.rows?.length} onClick={copyDetail}>
+                <Copy size={14} /> Copy
+              </button>
+              <button type="button" className="btn-secondary" disabled={!detail?.rows?.length} onClick={emailDetail}>
+                <Mail size={14} /> Email
+              </button>
               <button className="btn-secondary" disabled={downloading || (!detail && !detailKey)} onClick={downloadRemark}>
                 <Download size={14} /> {downloading ? 'Preparing…' : 'Download CSV'}
               </button>
@@ -1297,7 +1349,7 @@ export default function UdpPendency() {
                 presets={columnPresets}
                 preset={preset}
                 visibleColumns={visibleColumns}
-                ownerFilter="ALL"
+                ownerFilter={ownerFilter}
               />
             )}
           </div>

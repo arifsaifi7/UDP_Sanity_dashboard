@@ -12,8 +12,86 @@ const summaryCache = new Map();
 const summaryFlight = new Map();
 const detailCache = new Map();
 const detailFlight = new Map();
+const remoteColumnCache = new Map();
 const SUMMARY_TTL_MS = 30000;
+const REMOTE_COLUMN_TTL_MS = 300000;
 const DETAIL_PAGE_SIZE = 100;
+
+function pageDetailSql(sql, offset, limit) {
+  if (typeof pendency.pageDetailSql === 'function') return pendency.pageDetailSql(sql, offset, limit);
+  const text = String(sql || '').trim().replace(/;+\s*$/, '');
+  const start = Math.max(0, Math.trunc(Number(offset) || 0));
+  const size = Math.max(1, Math.trunc(Number(limit) || 1));
+  if (/\bgroup\s+by\b/i.test(text)) return { sql: text, paged: false };
+  const end = start + size;
+  return {
+    paged: true,
+    sql: `SELECT /*+ FIRST_ROWS(${size}) */ * FROM (SELECT pendency_src.*, ROWNUM AS pendency_rn FROM (${text}) pendency_src WHERE ROWNUM <= ${end}) WHERE pendency_rn > ${start}`,
+  };
+}
+
+function safeLink(link) {
+  return /^[A-Za-z][A-Za-z0-9_$#.]+$/.test(String(link || '')) ? String(link) : '';
+}
+
+function columnPair(row) {
+  return {
+    name: row.COLUMN_NAME || row.column_name || '',
+    type: row.DATA_TYPE || row.data_type || '',
+  };
+}
+
+async function remoteColumns(conn, object, depth = 0) {
+  const link = safeLink(object && object.dblink);
+  const name = String((object && object.name) || '').toUpperCase();
+  if (!link || !name || depth > 2) return [];
+  const owner = object.owner ? String(object.owner).toUpperCase() : '';
+  const key = `${owner}.${name}@${link.toUpperCase()}`;
+  const hit = remoteColumnCache.get(key);
+  if (hit && Date.now() - hit.at < REMOTE_COLUMN_TTL_MS) return hit.columns;
+  let columns = [];
+  try {
+    const rows = owner
+      ? await runQuery(
+          conn,
+          `SELECT column_name, data_type FROM all_tab_columns@${link} WHERE table_name = :table_name AND owner = :owner ORDER BY column_id`,
+          { table_name: name, owner },
+          { maxRows: 300, interactive: true, callTimeout: 8000 }
+        )
+      : await runQuery(
+          conn,
+          `SELECT column_name, data_type FROM all_tab_columns@${link} WHERE table_name = :table_name AND owner = USER ORDER BY column_id`,
+          { table_name: name },
+          { maxRows: 300, interactive: true, callTimeout: 8000 }
+        );
+    columns = rows.map(columnPair).filter((column) => column.name);
+    if (!columns.length && !owner) {
+      const synonyms = await runQuery(
+        conn,
+        `SELECT table_owner, table_name, db_link FROM all_synonyms@${link} WHERE synonym_name = :synonym_name AND owner IN (USER, 'PUBLIC')`,
+        { synonym_name: name },
+        { maxRows: 5, interactive: true, callTimeout: 8000 }
+      );
+      const synonym = synonyms[0];
+      if (synonym) {
+        columns = await remoteColumns(
+          conn,
+          {
+            owner: synonym.TABLE_OWNER || synonym.table_owner,
+            name: synonym.TABLE_NAME || synonym.table_name,
+            dblink: synonym.DB_LINK || synonym.db_link || link,
+          },
+          depth + 1
+        );
+      }
+    }
+  } catch (err) {
+    console.error('[pendency] remote column lookup failed:', err.message);
+    columns = [];
+  }
+  remoteColumnCache.set(key, { at: Date.now(), columns });
+  return columns;
+}
 
 function logTiming(kind, started, fields) {
   const extra = Object.keys(fields)
@@ -149,11 +227,16 @@ router.post('/detail', async (req, res) => {
     const built = pendency.detailQuery(report.sql, body.column, body.value, stored.sql, owner);
     const conn = activeConnection();
     if (!conn) return res.status(400).json({ error: 'Select a database first' });
+    let detailSql = built.sql;
+    if (built.object && built.object.dblink && typeof pendency.materializeRemoteLobs === 'function') {
+      const columns = await remoteColumns(conn, built.object);
+      detailSql = pendency.materializeRemoteLobs(detailSql, built.object, columns);
+    }
     const all = body.all === true;
     const pageSize = all ? 20000 : DETAIL_PAGE_SIZE;
     const page = all ? 1 : Math.min(500, Math.max(1, Math.trunc(Number(body.page) || 1)));
     const offset = (page - 1) * DETAIL_PAGE_SIZE;
-    const windowed = all ? { sql: built.sql, paged: false } : pendency.pageDetailSql(built.sql, offset, pageSize);
+    const windowed = all ? { sql: detailSql, paged: false } : pageDetailSql(detailSql, offset, pageSize);
     const key = `${conn.id || conn.name}\n${report.id}\n${windowed.sql}\n${JSON.stringify(built.binds || {})}`;
     const refresh = body.refresh === true;
     if (!refresh) {
@@ -190,6 +273,10 @@ router.post('/detail', async (req, res) => {
           if (err && /ORA-00942/.test(String(err.message || ''))) {
             err.message =
               'Oracle says this table or view does not exist (ORA-00942). The count still works because it only reads REMARKS and OWNER. This login cannot open the full row. Check the FROM name in Settings → UDP Pendency, including a schema or @database link.';
+          }
+          if (err && /ORA-65505|ORA-22992/.test(String(err.message || ''))) {
+            err.message =
+              'This remark list reads a remote LOB over a database link (ORA-65505). The text columns are converted on the remote database before they are returned. Retry the remark. If it still fails, the detail query in Settings must use DBMS_LOB.SUBSTR for each remote CLOB.';
           }
           throw err;
         }
