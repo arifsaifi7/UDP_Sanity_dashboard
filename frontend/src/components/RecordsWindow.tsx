@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Copy, Download, Loader2, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, CheckCircle2, Copy, Download, Loader2, Mail, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { resolveAlertEmail, type AlertEmailFields } from '../config/alertRecordEmail';
 import api from '../lib/api';
-import { displayValue } from '../lib/istTime';
+import { displayValue, formatIst } from '../lib/istTime';
+import { openOutlookDraft } from '../lib/outlookDraft';
 import { useAuth } from '../context/AuthContext';
 import { canChange } from '../lib/access';
 import Modal from './Modal';
@@ -23,10 +25,14 @@ function csvCell(value: string) {
   return value;
 }
 
-function downloadCsv(name: string, columns: string[], rows: Array<Record<string, unknown>>) {
+function buildRecordsCsv(columns: string[], rows: Array<Record<string, unknown>>) {
   const lines = [columns.map(csvCell).join(',')];
   rows.forEach((row) => lines.push(columns.map((column) => csvCell(displayValue(row[column]))).join(',')));
-  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+  return `\uFEFF${lines.join('\r\n')}`;
+}
+
+function downloadCsv(name: string, columns: string[], rows: Array<Record<string, unknown>>) {
+  const blob = new Blob([buildRecordsCsv(columns, rows)], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -35,15 +41,38 @@ function downloadCsv(name: string, columns: string[], rows: Array<Record<string,
   URL.revokeObjectURL(url);
 }
 
+const ERROR_COLUMN = [/error/i, /remark/i, /reason/i, /message/i, /exception/i, /fail/i];
+
+function errorDetails(columns: string[], rows: Array<Record<string, unknown>>) {
+  const ranked = columns
+    .map((column) => ({ column, rank: ERROR_COLUMN.findIndex((pattern) => pattern.test(column)) }))
+    .filter((item) => item.rank >= 0)
+    .sort((a, b) => a.rank - b.rank || columns.indexOf(a.column) - columns.indexOf(b.column));
+  const column = ranked[0]?.column;
+  if (!column) return 'No error text is present on these rows.';
+  const values: string[] = [];
+  rows.forEach((row) => {
+    const text = displayValue(row[column]).replace(/\s+/g, ' ').trim();
+    if (text && !values.includes(text)) values.push(text);
+  });
+  if (!values.length) return 'No error text is present on these rows.';
+  const listed = values.slice(0, 6);
+  const extra = values.length > listed.length ? ` (+${values.length - listed.length} more)` : '';
+  const text = `${column}: ${listed.join('; ')}${extra}`;
+  return text.length > 1200 ? `${text.slice(0, 1197)}...` : text;
+}
+
 export default function RecordsWindow({
   scenario,
   connectionId,
   slice,
+  emailContext,
   onClose,
 }: {
   scenario: Scenario;
   connectionId?: string | null;
   slice?: string;
+  emailContext?: { category: string; alertType: string; severity: string };
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -175,6 +204,46 @@ export default function RecordsWindow({
     });
   };
 
+  const openEmail = () => {
+    if (!emailContext) return;
+    if (!shown.length) {
+      toast.error('No matching records to attach');
+      return;
+    }
+    const count = shown.length.toLocaleString('en-IN');
+    const filter = [facet.trim() && facetColumn ? `${facetColumn}: ${facet.trim()}` : '', query.trim() ? `Search: ${query.trim()}` : ''].filter(Boolean).join(' · ') || 'None';
+    const scope = query.trim() || facet.trim()
+      ? `${count} of ${rows.length.toLocaleString('en-IN')} rows match the current filter.`
+      : total > rows.length
+        ? `Showing ${rows.length.toLocaleString('en-IN')} of ${total.toLocaleString('en-IN')} rows. The CSV contains the loaded rows.`
+        : `${count} row(s) are attached.`;
+    const fields: AlertEmailFields = {
+      category: emailContext.category || scenario.category || 'Alert States',
+      check: scenario.name || 'Check',
+      alertType: emailContext.alertType || slice || 'Records',
+      severity: emailContext.severity || 'Not graded',
+      count,
+      errorDetails: errorDetails(columns, shown),
+      timestamp: formatIst(new Date()),
+      scope: note ? `${scope} ${note}` : scope,
+      filter,
+    };
+    try {
+      const message = resolveAlertEmail(fields.category, fields);
+      const fileName = message.csvFileName.toLowerCase().endsWith('.csv') ? message.csvFileName : `${message.csvFileName}.csv`;
+      openOutlookDraft({
+        to: message.to,
+        cc: message.cc,
+        subject: message.subject,
+        html: message.bodyHtml,
+        attachment: message.attachCsv ? { fileName, content: buildRecordsCsv(columns, shown) } : undefined,
+      });
+      toast.success('Outlook draft is ready. Open it, review the message, then send.');
+    } catch {
+      toast.error('Could not open the Outlook draft');
+    }
+  };
+
   const copyShown = async () => {
     const text = [columns.join('\t'), ...shown.map((row) => columns.map((column) => displayValue(row[column])).join('\t'))].join('\n');
     try {
@@ -224,6 +293,11 @@ export default function RecordsWindow({
             <Search size={14} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
             <input className="input h-9 pl-7 text-xs" value={query} placeholder="Search" onChange={(event) => setQuery(event.target.value)} />
           </div>
+          {emailContext ? (
+            <button type="button" className="btn-secondary h-9 px-2.5 text-xs" disabled={!rows.length || loading} onClick={openEmail}>
+              <Mail size={14} /> Email
+            </button>
+          ) : null}
           <button type="button" className="btn-secondary h-9 px-2.5 text-xs" disabled={!shown.length || loading} onClick={copyShown}>
             <Copy size={14} /> Copy
           </button>

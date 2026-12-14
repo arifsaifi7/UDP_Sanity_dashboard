@@ -969,6 +969,16 @@ export default function CategoryVisibility({
           scenario={records.scenario}
           connectionId={connectionId}
           slice={records.slice}
+          emailContext={(() => {
+            const segments = statusSegments(records.scenario);
+            const failed = segments?.parts.find((part) => part.key === 'failed')?.value || 0;
+            const band: HealthBand = failed > 0 ? 'critical' : gradeScenario(records.scenario);
+            return {
+              category,
+              alertType: records.slice || headingFor(records.scenario) || 'Records',
+              severity: BAND_LABEL[band],
+            };
+          })()}
           onClose={() => setRecords(null)}
         />
       ) : null}
