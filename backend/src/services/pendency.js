@@ -404,7 +404,37 @@ function fromObject(source) {
   return { owner: null, name: named[1], dblink: named[3] || null };
 }
 
-function detailQuery(reportSql, column, value, configuredSql) {
+function ownerFilter(owner) {
+  if (owner == null || owner === '' || String(owner).toUpperCase() === 'ALL') return { clause: '', binds: {} };
+  if (owner === '(null)') return { clause: 'OWNER IS NULL', binds: {} };
+  return { clause: 'OWNER = :owner', binds: { owner: String(owner).slice(0, 400) } };
+}
+
+function withOwner(detail, owner) {
+  const extra = ownerFilter(owner);
+  if (!extra.clause) return detail;
+  return {
+    ...detail,
+    sql: `SELECT * FROM (${detail.sql}) pendency_owner WHERE ${extra.clause}`,
+    binds: { ...(detail.binds || {}), ...extra.binds },
+  };
+}
+
+// Pages a detail SELECT. The summary GROUP BY is never wrapped: a row limit
+// there would not make the aggregation faster and would drop counts.
+function pageDetailSql(sql, offset, limit) {
+  const text = String(sql || '').trim().replace(/;+\s*$/, '');
+  const start = Math.max(0, Math.trunc(Number(offset) || 0));
+  const size = Math.max(1, Math.trunc(Number(limit) || 1));
+  if (/\bgroup\s+by\b/i.test(text)) return { sql: text, paged: false };
+  const end = start + size;
+  return {
+    paged: true,
+    sql: `SELECT /*+ FIRST_ROWS(${size}) */ * FROM (SELECT pendency_src.*, ROWNUM AS pendency_rn FROM (${text}) pendency_src WHERE ROWNUM <= ${end}) WHERE pendency_rn > ${start}`,
+  };
+}
+
+function detailQuery(reportSql, column, value, configuredSql, owner) {
   const text = assertReadQuery(reportSql);
   const col = String(column || '').trim();
   if (!safeIdent(col) || col.toUpperCase() !== 'REMARKS') {
@@ -427,21 +457,27 @@ function detailQuery(reportSql, column, value, configuredSql) {
         binds.remark == null ? saved.replace(/remarks\s*=\s*:remark\b/i, 'REMARKS IS NULL') : saved;
       const fromAt = topLevelIndex(saved, 'FROM', 0);
       const source = fromAt < 0 ? '' : sourceClause(saved, fromAt);
-      return {
-        sql,
-        binds: binds.remark == null ? {} : binds,
-        table: source ? objectLabel(source) : 'orders',
-        object: source ? fromObject(source) : null,
-        column: 'REMARKS',
-      };
+      return withOwner(
+        {
+          sql,
+          binds: binds.remark == null ? {} : binds,
+          table: source ? objectLabel(source) : 'orders',
+          object: source ? fromObject(source) : null,
+          column: 'REMARKS',
+        },
+        owner
+      );
     }
-    return {
-      sql: `SELECT * FROM (${saved}) pendency_detail WHERE ${predicate}`,
-      binds,
-      table: 'orders',
-      object: null,
-      column: 'REMARKS',
-    };
+    return withOwner(
+      {
+        sql: `SELECT * FROM (${saved}) pendency_detail WHERE ${predicate}`,
+        binds,
+        table: 'orders',
+        object: null,
+        column: 'REMARKS',
+      },
+      owner
+    );
   }
   if (!/\bremarks\b/i.test(text)) {
     const error = new Error('This pendency query has no REMARKS column.');
@@ -459,13 +495,16 @@ function detailQuery(reportSql, column, value, configuredSql) {
   const sql = hasWhere
     ? `SELECT * ${source} AND (${predicate})`
     : `SELECT * ${source} WHERE ${predicate}`;
-  return {
-    sql,
-    binds: predicate.includes(':remark') ? { remark: String(value).slice(0, 4000) } : {},
-    table: objectLabel(source),
-    object: fromObject(source),
-    column: 'REMARKS',
-  };
+  return withOwner(
+    {
+      sql,
+      binds: predicate.includes(':remark') ? { remark: String(value).slice(0, 4000) } : {},
+      table: objectLabel(source),
+      object: fromObject(source),
+      column: 'REMARKS',
+    },
+    owner
+  );
 }
 
 function jobChoices() {
@@ -494,6 +533,7 @@ module.exports = {
   jobChoices,
   assertReadQuery,
   detailQuery,
+  pageDetailSql,
   actionValues,
   rowKey,
   isCountColumn,

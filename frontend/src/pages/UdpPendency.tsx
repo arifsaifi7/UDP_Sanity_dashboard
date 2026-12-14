@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { Columns3, Download, ListTodo, Plus, RefreshCw, Trash2, X } from 'lucide-react';
-import api from '../lib/api';
+import api, { requestError } from '../lib/api';
 import { displayValue } from '../lib/istTime';
 import { useConnections } from '../context/ConnectionContext';
 import { useAuth } from '../context/AuthContext';
@@ -65,12 +65,23 @@ interface DetailResult {
   rows: Record<string, unknown>[];
   truncated?: boolean;
   limit?: number;
+  page?: number;
+  pageSize?: number;
   fetchedAt?: string;
   connectionName?: string;
 }
 
 function pendencyCacheKey(id: string) {
   return `udp_pendency_${id}`;
+}
+
+const CACHE_TTL_MS = 30000;
+const SUMMARY_PAGE_SIZE = 100;
+const DETAIL_PAGE_SIZE = 100;
+
+function cacheIsFresh(fetchedAt?: string) {
+  const at = Date.parse(fetchedAt || '');
+  return Number.isFinite(at) && Date.now() - at < CACHE_TTL_MS;
 }
 
 function readPendencyCache(id: string): QueryResult | null {
@@ -596,7 +607,14 @@ export default function UdpPendency() {
   const [detailError, setDetailError] = useState('');
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailKey, setDetailKey] = useState('');
+  const [detailPage, setDetailPage] = useState(1);
+  const [summaryPage, setSummaryPage] = useState(1);
+  const [downloading, setDownloading] = useState(false);
   const detailRef = useRef<HTMLDivElement>(null);
+  const summaryFlight = useRef(new Map<string, Promise<void>>());
+  const detailFlight = useRef(new Map<string, Promise<void>>());
+  const summaryGen = useRef(0);
+  const detailGen = useRef(0);
 
   const enabledReports = useMemo(
     () => (config?.reports || []).filter((item) => item.enabled !== false),
@@ -617,7 +635,7 @@ export default function UdpPendency() {
     return response.data;
   };
 
-  const loadRows = async (id: string, silent = false) => {
+  const loadRows = async (id: string, silent = false, force = false) => {
     if (!id) {
       resultRef.current = null;
       setResult(null);
@@ -630,33 +648,51 @@ export default function UdpPendency() {
       setResult(cached);
       setError('');
     }
-    if (!silent) setLoading(true);
+    if (!force && cached && cacheIsFresh(cached.fetchedAt)) {
+      setLoading(false);
+      return;
+    }
+    if (!force) {
+      const pending = summaryFlight.current.get(id);
+      if (pending) return pending;
+    }
+    const gen = ++summaryGen.current;
+    if (!silent) setLoading(force || !cached);
     if (!silent) {
       setDetail(null);
       setDetailError('');
       setDetailKey('');
+      setDetailPage(1);
       setDetailLoading(false);
       detailValueRef.current = undefined;
     }
-    try {
-      const response = await api.post<QueryResult>('/pendency/query', { reportId: id }, { timeout: 50000 });
-      resultRef.current = response.data;
-      setResult(response.data);
-      writePendencyCache(response.data);
-      setError('');
-    } catch (err: any) {
-      const message = err?.response?.data?.error || err.message || 'Could not read pendency';
-      if (resultRef.current && resultRef.current.reportId === id) {
+    let task: Promise<void> = Promise.resolve();
+    task = (async () => {
+      try {
+        const response = await api.post<QueryResult>('/pendency/query', { reportId: id, refresh: force }, { timeout: 50000 });
+        if (gen !== summaryGen.current) return;
+        resultRef.current = response.data;
+        setResult(response.data);
+        writePendencyCache(response.data);
         setError('');
-        if (!silent) toast.error(message);
-      } else {
-        resultRef.current = null;
-        setResult(null);
-        setError(message);
+      } catch (err: any) {
+        if (gen !== summaryGen.current) return;
+        const message = requestError(err, 'Could not read pendency');
+        if (resultRef.current && resultRef.current.reportId === id) {
+          setError('');
+          if (!silent) toast.error(message);
+        } else {
+          resultRef.current = null;
+          setResult(null);
+          setError(message);
+        }
+      } finally {
+        if (gen === summaryGen.current) setLoading(false);
+        if (summaryFlight.current.get(id) === task) summaryFlight.current.delete(id);
       }
-    } finally {
-      setLoading(false);
-    }
+    })();
+    summaryFlight.current.set(id, task);
+    return task;
   };
 
   useEffect(() => {
@@ -753,37 +789,80 @@ export default function UdpPendency() {
   const columns = result?.columns || [];
   const remarkColumn = columns.find((column) => column.toUpperCase() === 'REMARKS') || '';
 
-  const openRemark = async (value: unknown, refresh = false) => {
+  const openRemark = async (value: unknown, refresh = false, page = 1, owner = ownerFilter, toggle = false) => {
     if (!report || !remarkColumn) return;
     const key = remarkKey(value);
-    if (!refresh && detailKey === key && (detail || detailError)) {
+    if (toggle && detailKey === key && (detail || detailError)) {
       setDetail(null);
       setDetailError('');
       setDetailKey('');
+      setDetailPage(1);
       detailValueRef.current = undefined;
       return;
     }
+    const flightKey = `${report.id}\n${key}\n${owner}\n${page}`;
+    if (!refresh) {
+      const pending = detailFlight.current.get(flightKey);
+      if (pending) return pending;
+    }
+    const gen = ++detailGen.current;
     detailValueRef.current = value;
     setDetailKey(key);
-    if (!refresh) setDetail(null);
+    setDetailPage(page);
+    if (!refresh && page === 1) setDetail(null);
     setDetailLoading(true);
     setDetailError('');
+    let task: Promise<void> = Promise.resolve();
+    task = (async () => {
+      try {
+        const response = await api.post<DetailResult>(
+          '/pendency/detail',
+          {
+            reportId: report.id,
+            column: remarkColumn,
+            value: value == null || value === '' ? null : value,
+            owner: owner === 'ALL' ? null : owner,
+            page,
+            refresh,
+          },
+          { timeout: 30000 }
+        );
+        if (gen !== detailGen.current) return;
+        setDetail(response.data);
+        setDetailPage(response.data.page || page);
+      } catch (err: any) {
+        if (gen !== detailGen.current) return;
+        setDetail(null);
+        setDetailError(requestError(err, 'Could not load the orders'));
+      } finally {
+        if (gen === detailGen.current) setDetailLoading(false);
+        if (detailFlight.current.get(flightKey) === task) detailFlight.current.delete(flightKey);
+      }
+    })();
+    detailFlight.current.set(flightKey, task);
+    return task;
+  };
+
+  const downloadRemark = async () => {
+    if (!report || !remarkColumn || detailValueRef.current === undefined || downloading) return;
+    setDownloading(true);
     try {
       const response = await api.post<DetailResult>(
         '/pendency/detail',
         {
           reportId: report.id,
           column: remarkColumn,
-          value: value == null || value === '' ? null : value,
+          value: detailValueRef.current == null || detailValueRef.current === '' ? null : detailValueRef.current,
+          owner: ownerFilter === 'ALL' ? null : ownerFilter,
+          all: true,
         },
-        { timeout: 60000 }
+        { timeout: 70000 }
       );
-      setDetail(response.data);
+      downloadCsv(`udp-pendency-${fileSlug(detailKey)}.csv`, response.data.columns, response.data.rows);
     } catch (err: any) {
-      setDetail(null);
-      setDetailError(err?.response?.data?.error || err.message || 'Could not load the orders');
+      toast.error(requestError(err, 'Could not download the orders'));
     } finally {
-      setDetailLoading(false);
+      setDownloading(false);
     }
   };
 
@@ -799,6 +878,10 @@ export default function UdpPendency() {
       JSON.stringify({ summaryFilters: filters, preset, visibleColumns, owner: ownerFilter })
     );
   }, [filters, preset, visibleColumns, ownerFilter]);
+
+  useEffect(() => {
+    setSummaryPage(1);
+  }, [report?.id, filters]);
 
   useEffect(() => {
     const seconds = Number(report?.refreshSeconds) || 0;
@@ -893,14 +976,49 @@ export default function UdpPendency() {
   );
 
   const filtering = Object.values(filters).some(Boolean);
+  const summaryPages = Math.max(1, Math.ceil(visibleRows.length / SUMMARY_PAGE_SIZE));
+  const summarySafePage = Math.min(summaryPage, summaryPages);
+  const summaryStart = (summarySafePage - 1) * SUMMARY_PAGE_SIZE;
+  const summaryRows = visibleRows.slice(summaryStart, summaryStart + SUMMARY_PAGE_SIZE);
+  const summaryOwnerColumn = ownerColumnName(columns);
+  const remarkOwners =
+    detailKey && remarkColumn && summaryOwnerColumn
+      ? ownerChoices(
+          (result?.rows || []).filter((row) => remarkKey(row[remarkColumn]) === detailKey),
+          summaryOwnerColumn
+        )
+      : [];
   const detailOwnerColumn = ownerColumnName(detail?.columns || []);
-  const detailOwners = detailOwnerColumn ? ownerChoices(detail?.rows || [], detailOwnerColumn) : [];
-  const detailTotal = (detail?.rows || []).length;
-  const detailShown = rowsForOwner(detail?.rows || [], detailOwnerColumn, ownerFilter).length;
+  const detailOwners = remarkOwners.length
+    ? remarkOwners
+    : detailOwnerColumn
+      ? ownerChoices(detail?.rows || [], detailOwnerColumn)
+      : [];
+  const countColumn = columns.find((column) => isCountColumn(column)) || '';
+  let remarkTotal: number | null = null;
+  if (detailKey && remarkColumn && countColumn) {
+    let sum = 0;
+    let seen = false;
+    (result?.rows || []).forEach((row) => {
+      if (remarkKey(row[remarkColumn]) !== detailKey) return;
+      if (ownerFilter !== 'ALL' && summaryOwnerColumn && ownerLabel(row[summaryOwnerColumn]) !== ownerFilter) return;
+      const amount = Number(String(row[countColumn] ?? '').replace(/,/g, ''));
+      if (!Number.isFinite(amount)) return;
+      seen = true;
+      sum += amount;
+    });
+    if (seen) remarkTotal = sum;
+  }
+  const pageSize = detail?.pageSize || DETAIL_PAGE_SIZE;
+  const page = detail?.page || detailPage;
+  const shownFrom = detail && detail.rows.length ? (page - 1) * pageSize + 1 : 0;
+  const shownTo = detail ? (page - 1) * pageSize + detail.rows.length : 0;
+  const fullTotal = remarkTotal != null ? remarkTotal : (detail?.rows || []).length;
   const detailCount =
-    ownerFilter !== 'ALL' && detailOwnerColumn
-      ? `${detailShown.toLocaleString()} of ${detailTotal.toLocaleString()} orders for ${ownerFilter}`
-      : `${detailTotal.toLocaleString()} order${detailTotal === 1 ? '' : 's'}`;
+    remarkTotal != null
+      ? `${fullTotal.toLocaleString()} order${fullTotal === 1 ? '' : 's'}${ownerFilter !== 'ALL' ? ` for ${ownerFilter}` : ''} · showing ${shownFrom.toLocaleString()}–${shownTo.toLocaleString()}`
+      : `${fullTotal.toLocaleString()} order${fullTotal === 1 ? '' : 's'}${detail?.truncated ? ` · first ${(detail.limit || 20000).toLocaleString()} only` : ''}`;
+  const detailHasNext = remarkTotal != null ? shownTo < remarkTotal : (detail?.rows.length || 0) >= pageSize;
 
   return (
     <div className="flex flex-col h-full min-h-0 gap-3">
@@ -923,7 +1041,7 @@ export default function UdpPendency() {
             Click a remark to list every matching order. ALL, SMART, BDER, SIEBEL, FX, and ERROR switch which columns are shown.
           </div>
         </div>
-        <button className="btn-secondary shrink-0" onClick={() => report && loadRows(report.id)} disabled={loading}>
+        <button className="btn-secondary shrink-0" onClick={() => report && loadRows(report.id, false, true)} disabled={loading}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
         </button>
       </div>
@@ -1000,7 +1118,7 @@ export default function UdpPendency() {
                     </td>
                   </tr>
                 ) : (
-                  visibleRows.map((row, index) => {
+                  summaryRows.map((row, index) => {
                     const chosen = resolvedJobId(row);
                     const override = report?.rowActions?.[rowKey(actionValues(row))] || '';
                     const busy = runningKey === rowKey(actionValues(row));
@@ -1022,7 +1140,7 @@ export default function UdpPendency() {
                                   className={`underline decoration-slate-300 hover:text-rose-700 ${
                                     detailKey === remarkKey(value) ? 'text-rose-700' : ''
                                   }`}
-                                  onClick={() => openRemark(value)}
+                                  onClick={() => openRemark(value, false, 1, ownerFilter, true)}
                                 >
                                   {cellText(value, column)}
                                 </button>
@@ -1066,6 +1184,24 @@ export default function UdpPendency() {
               </tbody>
           </table>
         )}
+        {summaryPages > 1 && !error && (
+          <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-2 py-1 text-[11px] text-slate-600">
+            <button type="button" className="btn-ghost text-[11px]" disabled={summarySafePage <= 1} onClick={() => setSummaryPage(summarySafePage - 1)}>
+              Previous
+            </button>
+            <span>
+              {(summaryStart + 1).toLocaleString()}–{Math.min(summaryStart + SUMMARY_PAGE_SIZE, visibleRows.length).toLocaleString()} of {visibleRows.length.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              className="btn-ghost text-[11px]"
+              disabled={summarySafePage >= summaryPages}
+              onClick={() => setSummaryPage(summarySafePage + 1)}
+            >
+              Next
+            </button>
+          </div>
+        )}
       </div>
 
       {(detail || detailLoading || detailError) && (
@@ -1077,10 +1213,10 @@ export default function UdpPendency() {
               </div>
               <div className="text-xs text-slate-500 mt-0.5">
                 {detailLoading
-                  ? 'Loading every order for this remark…'
+                  ? 'Loading orders for this remark…'
                   : detailError
                     ? detailError
-                    : `${detailCount}${detail?.truncated ? ` · first ${(detail.limit || 20000).toLocaleString()} only` : ''}. Download includes every column.`}
+                    : `${detailCount}. Download includes every column.`}
               </div>
             </div>
             <div className="flex flex-1 flex-wrap items-center gap-1 min-w-[12rem]">
@@ -1098,7 +1234,10 @@ export default function UdpPendency() {
                             ? 'bg-slate-800 text-white border-slate-800'
                             : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
                         }`}
-                        onClick={() => setOwnerFilter(owner)}
+                        onClick={() => {
+                          setOwnerFilter(owner);
+                          if (detailValueRef.current !== undefined) openRemark(detailValueRef.current, false, 1, owner);
+                        }}
                       >
                         {owner}
                       </button>
@@ -1108,19 +1247,8 @@ export default function UdpPendency() {
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                className="btn-secondary"
-                disabled={!detail || detail.rows.length === 0}
-                onClick={() =>
-                  detail &&
-                  downloadCsv(
-                    `udp-pendency-${fileSlug(detailKey)}.csv`,
-                    detail.columns,
-                    detail.rows
-                  )
-                }
-              >
-                <Download size={14} /> Download CSV
+              <button className="btn-secondary" disabled={downloading || (!detail && !detailKey)} onClick={downloadRemark}>
+                <Download size={14} /> {downloading ? 'Preparing…' : 'Download CSV'}
               </button>
               <button
                 className="btn-secondary"
@@ -1156,7 +1284,7 @@ export default function UdpPendency() {
             onSavePresets={savePresets}
           />
           <div className="flex-1 min-h-0 overflow-auto pretty-scroll">
-            {detailLoading ? (
+            {detailLoading && !detail ? (
               <div className="p-6 text-sm text-slate-400">Loading orders…</div>
             ) : detailError ? (
               <div className="p-6 text-sm text-red-600">{detailError}</div>
@@ -1169,10 +1297,29 @@ export default function UdpPendency() {
                 presets={columnPresets}
                 preset={preset}
                 visibleColumns={visibleColumns}
-                ownerFilter={ownerFilter}
+                ownerFilter="ALL"
               />
             )}
           </div>
+          {detail && !detailError && (page > 1 || detailHasNext) && (
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-3 py-1 text-[11px] text-slate-600">
+              <button type="button" className="btn-ghost text-[11px]" disabled={page <= 1 || detailLoading} onClick={() => openRemark(detailValueRef.current, false, page - 1)}>
+                Previous
+              </button>
+              <span>
+                {shownFrom.toLocaleString()}–{shownTo.toLocaleString()}
+                {remarkTotal != null ? ` of ${remarkTotal.toLocaleString()}` : ''}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost text-[11px]"
+                disabled={!detailHasNext || detailLoading}
+                onClick={() => openRemark(detailValueRef.current, false, page + 1)}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

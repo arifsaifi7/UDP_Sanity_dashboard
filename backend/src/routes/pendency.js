@@ -10,7 +10,45 @@ router.use(authRequired);
 
 const summaryCache = new Map();
 const summaryFlight = new Map();
+const detailCache = new Map();
+const detailFlight = new Map();
 const SUMMARY_TTL_MS = 30000;
+const DETAIL_PAGE_SIZE = 100;
+
+function logTiming(kind, started, fields) {
+  const extra = Object.keys(fields)
+    .map((key) => `${key}=${fields[key]}`)
+    .join(' ');
+  console.log(`[pendency] ${kind} ${extra} ms=${Date.now() - started}`);
+}
+
+function freshCache(store, key) {
+  const hit = store.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= SUMMARY_TTL_MS) {
+    store.delete(key);
+    return null;
+  }
+  return hit;
+}
+
+function remember(store, key, payload) {
+  if (store.size > 40) {
+    const oldest = store.keys().next().value;
+    if (oldest != null) store.delete(oldest);
+  }
+  store.set(key, { at: Date.now(), payload });
+}
+
+function stripPageColumn(rows) {
+  return rows.map((row) => {
+    const out = {};
+    Object.keys(row || {}).forEach((key) => {
+      if (String(key).toLowerCase() !== 'pendency_rn') out[key] = row[key];
+    });
+    return out;
+  });
+}
 
 function summaryKey(conn, reportId, sql) {
   return `${conn.id || conn.name}\n${reportId}\n${sql}`;
@@ -21,87 +59,10 @@ function activeConnection() {
 }
 
 function sendError(res, err) {
-  const status = err.status || 500;
-  res.status(status).json({ error: err.message || 'Pendency request failed' });
-}
-
-function columnName(row) {
-  if (!row) return '';
-  return row.COLUMN_NAME || row.column_name || '';
-}
-
-function ownerName(row) {
-  if (!row) return '';
-  return row.OWNER || row.owner || '';
-}
-
-function dictName(view, dblink) {
-  if (!dblink) return view;
-  if (!/^[A-Za-z][A-Za-z0-9_$#.]+$/.test(dblink)) {
-    const error = new Error('The database link in this pendency query is not a plain name.');
-    error.status = 400;
-    throw error;
-  }
-  return `${view}@${dblink}`;
-}
-
-async function columnsFor(conn, owner, name, dblink, depth = 0) {
-  if (!name || depth > 2) return [];
-  const tableName = String(name).toUpperCase();
-  const dict = dictName('all_tab_columns', dblink);
-  try {
-    const owned = owner
-      ? await runQuery(
-          conn,
-          `SELECT column_name FROM ${dict} WHERE table_name = :table_name AND owner = :owner ORDER BY column_id`,
-          { table_name: tableName, owner: String(owner).toUpperCase() },
-          { maxRows: 300, interactive: true, callTimeout: 12000 }
-        )
-      : await runQuery(
-          conn,
-          `SELECT column_name FROM ${dict} WHERE table_name = :table_name AND owner = USER ORDER BY column_id`,
-          { table_name: tableName },
-          { maxRows: 300, interactive: true, callTimeout: 12000 }
-        );
-    const direct = owned.map(columnName).filter((item) => /^[A-Za-z][A-Za-z0-9_$#]*$/.test(item));
-    if (direct.length) return direct;
-
-    if (!owner) {
-      const synonyms = await runQuery(
-        conn,
-        `SELECT owner, table_owner, table_name, db_link
-         FROM ${dictName('all_synonyms', dblink)}
-         WHERE synonym_name = :synonym_name AND owner IN (USER, 'PUBLIC')`,
-        { synonym_name: tableName },
-        { maxRows: 10, interactive: true, callTimeout: 12000 }
-      );
-      const synonym = synonyms.sort((a, b) => {
-        const rank = (row) => (String(ownerName(row)).toUpperCase() === 'PUBLIC' ? 1 : 0);
-        return rank(a) - rank(b);
-      })[0];
-      if (synonym) {
-        const nextLink = synonym.DB_LINK || synonym.db_link || null;
-        const nextOwner = synonym.TABLE_OWNER || synonym.table_owner;
-        const nextName = synonym.TABLE_NAME || synonym.table_name;
-        return columnsFor(conn, nextOwner, nextName, nextLink || dblink, depth + 1);
-      }
-    }
-
-    const anyOwner = await runQuery(
-      conn,
-      `SELECT owner, column_name FROM ${dict} WHERE table_name = :table_name ORDER BY owner, column_id`,
-      { table_name: tableName },
-      { maxRows: 300, interactive: true, callTimeout: 12000 }
-    );
-    const firstOwner = ownerName(anyOwner[0]);
-    return anyOwner
-      .filter((row) => ownerName(row) === firstOwner)
-      .map(columnName)
-      .filter((item) => /^[A-Za-z][A-Za-z0-9_$#]*$/.test(item));
-  } catch (err) {
-    console.error('[pendency] could not list columns:', err.message);
-    return [];
-  }
+  const message = err.message || 'Pendency request failed';
+  const timedOut = /timed out|timeout/i.test(message);
+  const status = timedOut ? 504 : err.status || 500;
+  res.status(status).json({ error: timedOut ? 'The pendency query timed out. Retry.' : message });
 }
 
 router.get('/', (req, res) => {
@@ -128,17 +89,23 @@ router.put('/action', requireArea('pendency'), (req, res) => {
 });
 
 router.post('/query', async (req, res) => {
+  const started = Date.now();
   try {
-    const report = pendency.reportById(String((req.body || {}).reportId || ''));
+    const body = req.body || {};
+    const report = pendency.reportById(String(body.reportId || ''));
     if (!report) return res.status(404).json({ error: 'Pendency report not found' });
     if (report.enabled === false) return res.status(400).json({ error: 'This pendency query is turned off' });
     const sql = pendency.assertReadQuery(report.sql);
     const conn = activeConnection();
     if (!conn) return res.status(400).json({ error: 'Select a database first' });
     const key = summaryKey(conn, report.id, sql);
-    const hit = summaryCache.get(key);
-    if (hit && Date.now() - hit.at < SUMMARY_TTL_MS) {
-      return res.json({ ...hit.payload, cached: true });
+    const refresh = body.refresh === true;
+    if (!refresh) {
+      const hit = freshCache(summaryCache, key);
+      if (hit) {
+        logTiming('summary', started, { report: report.id, rows: hit.payload.rows.length, cached: true });
+        return res.json({ ...hit.payload, cached: true });
+      }
     }
     let job = summaryFlight.get(key);
     if (!job) {
@@ -152,7 +119,8 @@ router.post('/query', async (req, res) => {
             fetchedAt: new Date().toISOString(),
             connectionName: conn.name,
           };
-          summaryCache.set(key, { at: Date.now(), payload });
+          remember(summaryCache, key, payload);
+          logTiming('summary', started, { report: report.id, rows: rows.length, cached: false });
           return payload;
         })
         .finally(() => {
@@ -162,11 +130,13 @@ router.post('/query', async (req, res) => {
     }
     res.json(await job);
   } catch (err) {
+    logTiming('summary', started, { error: String(err.message || err).slice(0, 120) });
     sendError(res, err);
   }
 });
 
 router.post('/detail', async (req, res) => {
+  const started = Date.now();
   try {
     const body = req.body || {};
     const report = pendency.reportById(String(body.reportId || ''));
@@ -175,44 +145,81 @@ router.post('/detail', async (req, res) => {
     if (stored.enabled === false) {
       return res.status(400).json({ error: 'The order detail query is turned off in Settings' });
     }
-    const built = pendency.detailQuery(report.sql, body.column, body.value, stored.sql);
+    const owner = body.owner == null || body.owner === '' ? 'ALL' : String(body.owner).slice(0, 400);
+    const built = pendency.detailQuery(report.sql, body.column, body.value, stored.sql, owner);
     const conn = activeConnection();
     if (!conn) return res.status(400).json({ error: 'Select a database first' });
-    const limit = 20000;
-    let sql = built.sql;
-    if (built.object) {
-      const columns = await columnsFor(conn, built.object.owner, built.object.name, built.object.dblink);
-      if (columns.length) sql = sql.replace(/^SELECT \* /, `SELECT ${columns.join(', ')} `);
-    }
-    let rows;
-    let truncated;
-    try {
-      ({ rows, truncated } = await runQueryCapped(conn, sql, built.binds, limit, {
-        interactive: true,
-        callTimeout: 45000,
-      }));
-    } catch (err) {
-      console.error('[pendency] detail query failed:', sql);
-      if (err && /ORA-00942/.test(String(err.message || ''))) {
-        err.message =
-          'Oracle says this table or view does not exist (ORA-00942). The count still works because it only reads REMARKS and OWNER. This login cannot open the full row. Check the FROM name in Settings → UDP Pendency, including a schema or @database link.';
+    const all = body.all === true;
+    const pageSize = all ? 20000 : DETAIL_PAGE_SIZE;
+    const page = all ? 1 : Math.min(500, Math.max(1, Math.trunc(Number(body.page) || 1)));
+    const offset = (page - 1) * DETAIL_PAGE_SIZE;
+    const windowed = all ? { sql: built.sql, paged: false } : pendency.pageDetailSql(built.sql, offset, pageSize);
+    const key = `${conn.id || conn.name}\n${report.id}\n${windowed.sql}\n${JSON.stringify(built.binds || {})}`;
+    const refresh = body.refresh === true;
+    if (!refresh) {
+      const hit = freshCache(detailCache, key);
+      if (hit) {
+        logTiming('detail', started, { report: report.id, page, rows: hit.payload.rows.length, cached: true });
+        return res.json({ ...hit.payload, cached: true });
       }
-      throw err;
     }
-    const columns = rows[0] ? Object.keys(rows[0]) : [];
-    res.json({
-      reportId: report.id,
-      table: built.table,
-      column: built.column,
-      value: body.value == null || body.value === '' ? null : String(body.value).slice(0, 4000),
-      columns,
-      rows,
-      truncated,
-      limit,
-      fetchedAt: new Date().toISOString(),
-      connectionName: conn.name,
-    });
+    let job = detailFlight.get(key);
+    if (!job) {
+      job = (async () => {
+        let rows = [];
+        let truncated = false;
+        try {
+          if (windowed.paged) {
+            rows = stripPageColumn(
+              await runQuery(conn, windowed.sql, built.binds, {
+                maxRows: pageSize,
+                interactive: true,
+                callTimeout: 20000,
+              })
+            );
+          } else {
+            const capped = await runQueryCapped(conn, windowed.sql, built.binds, pageSize, {
+              interactive: true,
+              callTimeout: 45000,
+            });
+            rows = capped.rows;
+            truncated = capped.truncated;
+          }
+        } catch (err) {
+          console.error('[pendency] detail query failed:', windowed.sql);
+          if (err && /ORA-00942/.test(String(err.message || ''))) {
+            err.message =
+              'Oracle says this table or view does not exist (ORA-00942). The count still works because it only reads REMARKS and OWNER. This login cannot open the full row. Check the FROM name in Settings → UDP Pendency, including a schema or @database link.';
+          }
+          throw err;
+        }
+        const columns = rows[0] ? Object.keys(rows[0]) : [];
+        const payload = {
+          reportId: report.id,
+          table: built.table,
+          column: built.column,
+          value: body.value == null || body.value === '' ? null : String(body.value).slice(0, 4000),
+          owner: owner === 'ALL' ? null : owner,
+          columns,
+          rows,
+          truncated,
+          limit: pageSize,
+          page,
+          pageSize: all ? rows.length : DETAIL_PAGE_SIZE,
+          fetchedAt: new Date().toISOString(),
+          connectionName: conn.name,
+        };
+        remember(detailCache, key, payload);
+        logTiming('detail', started, { report: report.id, page, rows: rows.length, cached: false, all });
+        return payload;
+      })().finally(() => {
+        detailFlight.delete(key);
+      });
+      detailFlight.set(key, job);
+    }
+    res.json(await job);
   } catch (err) {
+    logTiming('detail', started, { error: String(err.message || err).slice(0, 120) });
     sendError(res, err);
   }
 });
